@@ -1,0 +1,10 @@
+/bin/
+/build/
+/runtime/
+/logs/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.jsonl
+__pycache__/

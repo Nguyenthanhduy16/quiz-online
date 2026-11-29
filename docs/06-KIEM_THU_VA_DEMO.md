@@ -2,13 +2,20 @@
 
 ## 1. Trạng thái và môi trường
 
-Đây là đặc tả kiểm thử cần triển khai trong các mốc M0-M6; **chưa có test nào được chạy trên chương trình**, vì repo hiện chưa có mã nguồn. Không dùng tài liệu này như báo cáo pass.
+Ma trận bên dưới mô tả kiểm thử cho M0–M6. Kết quả chạy được ghi theo từng mốc.
 
 - Unit test C cho frame/parser, validation, grading và state/deadline với fake clock.
 - Integration test Python stdlib làm client TCP theo đúng spec; tự build/chạy server, chọn port trống và tạo DB/log tạm.
 - Smoke test bằng client CLI thật để kiểm tra giao diện nhận event; không chỉ chứng minh server qua client Python.
 - Test concurrency đồng bộ bằng barrier/event hoặc polling có timeout, tránh phụ thuộc `sleep` ngẫu nhiên. Deadline biên kiểm tra bằng fake clock; integration dùng thời lượng hợp lệ ngắn nhất 30 giây.
 - Mọi trường hợp phải xác nhận response, state DB phù hợp và không ảnh hưởng session/client khác khi có lỗi.
+
+### Kết quả M0
+
+- Build sạch trên Ubuntu 24.04 với GCC 13.3.0, cJSON 1.7.17 và SQLite 3.45.1.
+- `make test` đạt cả hai bộ C. [Bộ framing](../tests/unit/test_frame.c) kiểm tra NET-01 đến NET-04, ghi từng phần, `EINTR`, `EAGAIN` và biên timeout bằng đồng hồ giả. [Bộ SQLite](../tests/unit/test_repository.c) kiểm tra migration nguyên tử, rollback, khóa ngoại và dữ liệu qua lần mở lại.
+- `make test-integration` đạt 13 ca. [Bộ TCP](../tests/integration/test_transport.py) bao gồm hai client PING độc lập, frame chia/gộp, UTF-8, ngắt giữa frame, frame dở quá 10 giây, client đọc chậm, giới hạn 128 kết nối và CLI nhận sự kiện khi stdin đang chờ. C và Python dùng chung [fixture giao thức](../tests/fixtures/protocol.ndjson).
+- `make test-sanitize` đạt cả hai bộ unit test và 13 ca tích hợp với ASan/UBSan. Các kịch bản thi đầy đủ và đo độ trễ dưới tải nằm ở những mốc sau.
 
 ## 2. Ma trận tiêu chí chấm điểm
 
@@ -133,4 +140,4 @@ Chuẩn bị một server, bốn cửa sổ client (host + ba student), seed đ�
 - Bộ kiểm thử chạy trên DB tạm, có timeout, dọn tiến trình/socket; không làm mất dữ liệu ngoài test.
 - Gói mã nguồn gồm server/client C, Makefile, migration/seed, unit/integration tests, hướng dẫn và báo cáo kết quả thực tế.
 - README và spec được cập nhật theo implementation cuối cùng; mọi khác biệt phải giải thích và cập nhật test liên quan.
-- Chỉ đánh dấu M6 hoàn thành sau khi build/test/demo đạt; trạng thái hiện tại vẫn là kế hoạch chưa triển khai.
+- Chỉ đánh dấu M6 hoàn thành sau khi build, kiểm thử và demo đạt các tiêu chí bàn giao.

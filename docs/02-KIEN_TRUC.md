@@ -56,7 +56,7 @@ quiz-online/
   docs/
 ```
 
-Đây là cấu trúc mục tiêu, chưa phải các file đã có. Không cần tách nhỏ thêm khi module vẫn ngắn và có trách nhiệm rõ ràng.
+Đây là cấu trúc mục tiêu đến M6. M0 đã có mã framing, giao thức, đồng hồ, server và CLI cơ bản, migration và kiểm thử. CLI M0 nằm trong `src/client/main.c`; tách module khi các chức năng tiếp theo cần đến.
 
 ## 3. Vòng lặp server
 

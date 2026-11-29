@@ -1,6 +1,6 @@
 # Quiz Online - Dự án IT4062
 
-Ứng dụng thi trắc nghiệm theo mô hình client-server, dự kiến triển khai bằng C trên Linux, sử dụng TCP Socket API và giao thức ứng dụng tự định nghĩa.
+Ứng dụng thi trắc nghiệm theo mô hình client-server, viết bằng C11 trên Linux, sử dụng TCP Socket API và giao thức ứng dụng tự định nghĩa.
 
 ## Tài liệu để bắt đầu
 
@@ -17,6 +17,34 @@
 
 ## Trạng thái hiện tại
 
-Đã chuẩn bị đề bài, kế hoạch và bộ đặc tả v1; chưa có mã nguồn hay chương trình để chạy. Các lệnh build/run trong tài liệu là giao diện dự kiến, sẽ được thực hiện từ mốc M0.
+M0 cung cấp server TCP dùng `poll()`, CLI với các lệnh `ping`, `help` và `quit`, cùng migration SQLite và log kết nối JSON Lines. Tài khoản, luyện tập và thi theo phòng nằm trong các mốc M1–M5.
 
-Đề bài là căn cứ về phạm vi bắt buộc. Những lựa chọn như C11, `poll()`, CLI, JSON, SQLite và cách xử lý mất kết nối là quyết định thiết kế của dự án, được ghi rõ trong bộ tài liệu; không phải yêu cầu bổ sung từ giảng viên. Khi thay đổi một quyết định, cập nhật các spec liên quan trước khi sửa mã.
+Đề bài là căn cứ về phạm vi bắt buộc. Các lựa chọn về C11, `poll()`, CLI, JSON, SQLite và khôi phục kết nối được ghi trong đặc tả. Khi thay đổi một quyết định, cập nhật đặc tả liên quan trước khi sửa mã.
+
+## Build và chạy M0
+
+Trên Ubuntu hoặc WSL Ubuntu, cài GCC, Make, Python 3, pkg-config, cJSON và SQLite 3.37 trở lên.
+
+```sh
+sudo apt install build-essential pkg-config python3 libcjson-dev libsqlite3-dev
+make
+./bin/quiz_server --host 127.0.0.1 --port 5500
+```
+
+Mở terminal khác từ thư mục repo và chạy CLI. Gõ `ping` để kiểm tra phản hồi rồi gõ `quit` để đóng kết nối.
+
+```sh
+./bin/quiz_client 127.0.0.1 5500
+```
+
+Server tạo `runtime/quiz.db` và `runtime/server.jsonl` theo mặc định. Dùng `--db` và `--log` để chọn đường dẫn khác. Server áp dụng migration khi khởi động và giữ dữ liệu qua các lần chạy.
+
+## Kiểm thử M0
+
+```sh
+make test
+make test-integration
+make test-sanitize
+```
+
+`make test` kiểm tra framing, giao thức và transaction SQLite. `make test-integration` chạy server và CLI qua TCP localhost, dùng DB và log tạm. `make test-sanitize` chạy cả hai bộ với AddressSanitizer và UndefinedBehaviorSanitizer.

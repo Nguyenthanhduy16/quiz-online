@@ -88,9 +88,9 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 
 **Hoàn thành khi:** đủ 13 tiêu chí có bằng chứng pass, build sạch trên Linux, demo lặp lại được, tài liệu khớp implementation và mọi hạn chế thực tế được ghi rõ.
 
-## 3. Giao diện build/run mục tiêu
+## 3. Giao diện build và chạy
 
-Các lệnh dưới đây **chưa tồn tại**, là hợp đồng cần hiện thực ở M0 và hoàn thiện tới M6:
+M0 đã cung cấp các lệnh build, kiểm thử và chạy server/client bên dưới. Cách cài dependency nằm trong [README](../README.md). Lệnh import dự kiến bổ sung ở M2.
 
 ```bash
 make
@@ -121,11 +121,11 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
 
-Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Bắt đầu **M0/P0-01** vì repo hiện chỉ có tài liệu. Sau mỗi mốc cập nhật bảng tiến độ dưới đây bằng kết quả thật và link bằng chứng kiểm thử; không đánh dấu hoàn thành chỉ vì đã viết spec.
+Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M1/P1-01**. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
 
-| Mốc | Trạng thái ban đầu | Bằng chứng |
+| Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
-| M0 | Chưa bắt đầu | Chưa có mã nguồn |
+| M0 | Hoàn thành | Build sạch, 2 bộ unit test C và 13 ca tích hợp qua TCP đều đạt ở bản thường và bản ASan/UBSan. Xem [kết quả M0](06-KIEM_THU_VA_DEMO.md#kết-quả-m0). |
 | M1 | Chưa bắt đầu | — |
 | M2 | Chưa bắt đầu | — |
 | M3 | Chưa bắt đầu | — |
