@@ -17,6 +17,12 @@ Ma trận bên dưới mô tả kiểm thử cho M0–M6. Kết quả chạy đ�
 - `make test-integration` đạt 13 ca. [Bộ TCP](../tests/integration/test_transport.py) bao gồm hai client PING độc lập, frame chia/gộp, UTF-8, ngắt giữa frame, frame dở quá 10 giây, client đọc chậm, giới hạn 128 kết nối và CLI nhận sự kiện khi stdin đang chờ. C và Python dùng chung [fixture giao thức](../tests/fixtures/protocol.ndjson).
 - `make test-sanitize` đạt cả hai bộ unit test và 13 ca tích hợp với ASan/UBSan. Các kịch bản thi đầy đủ và đo độ trễ dưới tải nằm ở những mốc sau.
 
+### Kết quả M1
+
+- Ubuntu 24.04, GCC 13.3.0, cJSON 1.7.17, SQLite 3.45.1 và libcrypto 3.0.13. `make test` đạt 3 bộ C; `make test-integration` đạt 24 ca TCP gồm 13 ca M0 và 11 ca M1. `make test-sanitize` đạt cùng số ca với ASan/UBSan.
+- [Bộ kiểm thử xác thực](../tests/integration/test_auth.py) chạy các ca tài khoản và phiên của AUTH-01–AUTH-07, ACL-01, trường actor lạ trong payload auth, log xác thực và lỗi `STORAGE_BUSY`. Kiểm thử CLI dùng cả đầu vào pipe và terminal ảo để xác nhận ẩn mật khẩu và khôi phục echo sau Ctrl+C. [Bộ kiểm thử phiên](../tests/unit/test_session.c) dùng đồng hồ giả cho deadline idle. Đo riêng qua TCP xác nhận server đóng kết nối khách sau 60 giây và phiên đăng nhập sau 120 giây không hoạt động.
+- Đo một lượt trên Intel Core i5-12500H, bản build `-O2`, TCP localhost. 12 lần LOGIN tuần tự với PBKDF2-HMAC-SHA256 600.000 vòng có trung vị 118,26 ms và khoảng 116,34–120,63 ms, tính cả truyền và xử lý request. Khi 48 client gửi LOGIN sai đồng thời, 34 request chạy qua worker và 14 nhận `SERVER_BUSY`. Trên một kết nối khác, 102 PING gửi cách nhau khoảng 20 ms trong lúc xử lý tải có p95 0,23 ms và tối đa 0,50 ms.
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |

@@ -3,13 +3,17 @@
 #include <errno.h>
 #include <netdb.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <termios.h>
 #include <unistd.h>
 
 enum { HEARTBEAT_MS = 30000, RESPONSE_TIMEOUT_MS = 10000, CONNECT_TIMEOUT_MS = 5000 };
+
+static volatile sig_atomic_t interrupted;
 
 typedef struct {
     int fd;
@@ -19,8 +23,13 @@ typedef struct {
     int64_t last_seq;
     int64_t last_request_ms;
     const char *pending_op;
+    const char *password_op;
+    char username[QUIZ_USERNAME_MAX + 1];
+    struct termios saved_terminal;
     bool heartbeat;
     bool interactive;
+    bool terminal_input;
+    bool echo_hidden;
     bool at_prompt;
     bool finished;
     bool failed;
@@ -32,6 +41,30 @@ typedef struct {
     size_t stdin_used;
     size_t stdin_offset;
 } Client;
+
+static void interrupt_client(int signal_number)
+{
+    interrupted = signal_number;
+}
+
+static bool set_terminal(const struct termios *mode)
+{
+    int result;
+    do {
+        result = tcsetattr(STDIN_FILENO, TCSANOW, mode);
+    } while (result == -1 && errno == EINTR);
+    return result == 0;
+}
+
+static bool restore_echo(Client *client)
+{
+    if (client->echo_hidden && !set_terminal(&client->saved_terminal)) {
+        perror("Restore terminal echo");
+        return false;
+    }
+    client->echo_hidden = false;
+    return true;
+}
 
 static int connect_server(const char *host, const char *port)
 {
@@ -79,7 +112,7 @@ static void show_prompt(Client *client)
 {
     if (client->interactive && !client->stdin_eof && !client->at_prompt &&
         client->pending_op == NULL) {
-        fputs("quiz> ", stdout);
+        fputs(client->password_op == NULL ? "quiz> " : "Password: ", stdout);
         fflush(stdout);
         client->at_prompt = true;
     }
@@ -128,14 +161,16 @@ static QuizIO handle_frame(void *context, const char *body, size_t size)
     return result;
 }
 
-static bool send_command(Client *client, const char *op, bool heartbeat)
+static bool send_command(Client *client, const char *op, bool heartbeat, const char *password)
 {
     if (client->last_id == QUIZ_REQUEST_ID_MAX) {
         fputs("Request IDs exhausted. Reconnect to continue.\n", stderr);
         return false;
     }
     int id = client->last_id + 1;
-    if (quiz_send_request(&client->output, id, op) != QUIZ_IO_READY) {
+    QuizIO result = password == NULL ? quiz_send_request(&client->output, id, op) :
+        quiz_send_credentials(&client->output, id, op, client->username, password);
+    if (result != QUIZ_IO_READY) {
         fputs("Could not queue request\n", stderr);
         return false;
     }
@@ -146,28 +181,79 @@ static bool send_command(Client *client, const char *op, bool heartbeat)
     return true;
 }
 
+static bool begin_credentials(Client *client, const char *op, const char *username)
+{
+    username += strspn(username, " \t");
+    size_t size = strlen(username);
+    if (size == 0 || size > QUIZ_USERNAME_MAX || strpbrk(username, " \t") != NULL) {
+        fputs("Usage: register <username> or login <username>\n", stderr);
+        return true;
+    }
+    if (client->terminal_input) {
+        if (tcgetattr(STDIN_FILENO, &client->saved_terminal) != 0) {
+            perror("Read terminal settings");
+            return false;
+        }
+        struct termios hidden = client->saved_terminal;
+        hidden.c_lflag = (hidden.c_lflag & ~ECHO) | ECHONL;
+        if (!set_terminal(&hidden)) {
+            perror("Hide password input");
+            return false;
+        }
+        client->echo_hidden = true;
+        if (!client->interactive) {
+            fputs("Password: ", stderr);
+            fflush(stderr);
+        }
+    }
+    memcpy(client->username, username, size + 1);
+    client->password_op = op;
+    return true;
+}
+
 static bool run_line(Client *client)
 {
     client->at_prompt = false;
+    client->line[client->line_used] = '\0';
+    if (client->password_op != NULL) {
+        const char *op = client->password_op;
+        client->password_op = NULL;
+        if (!restore_echo(client)) {
+            return false;
+        }
+        if (client->discard_line || client->line_used > QUIZ_PASSWORD_MAX) {
+            fputs("Invalid or too long password\n", stderr);
+            return true;
+        }
+        return send_command(client, op, false, client->line);
+    }
     if (client->discard_line) {
         fputs("Invalid or too long command\n", stderr);
         return true;
     }
 
-    client->line[client->line_used] = '\0';
     char *command = client->line + strspn(client->line, " \t");
     size_t size = strlen(command);
     while (size != 0 && strchr(" \t\r", command[size - 1]) != NULL) {
         command[--size] = '\0';
     }
     if (strcmp(command, "ping") == 0) {
-        return send_command(client, "PING", false);
+        return send_command(client, "PING", false, NULL);
     }
     if (strcmp(command, "quit") == 0) {
-        return send_command(client, "QUIT", false);
+        return send_command(client, "QUIT", false, NULL);
+    }
+    if (strcmp(command, "logout") == 0) {
+        return send_command(client, "LOGOUT", false, NULL);
+    }
+    if (strncmp(command, "register", 8) == 0 && strchr(" \t", command[8]) != NULL) {
+        return begin_credentials(client, "REGISTER", command + 8);
+    }
+    if (strncmp(command, "login", 5) == 0 && strchr(" \t", command[5]) != NULL) {
+        return begin_credentials(client, "LOGIN", command + 5);
     }
     if (strcmp(command, "help") == 0) {
-        puts("Commands: ping, help, quit");
+        puts("Commands: register <username>, login <username>, logout, ping, help, quit");
         fflush(stdout);
     } else if (size != 0) {
         fputs("Unknown command. Type help.\n", stderr);
@@ -178,9 +264,12 @@ static bool run_line(Client *client)
 static bool consume_stdin(Client *client)
 {
     while (client->pending_op == NULL && client->stdin_offset < client->stdin_used) {
-        char byte = client->stdin_chunk[client->stdin_offset++];
+        char byte = client->stdin_chunk[client->stdin_offset];
+        client->stdin_chunk[client->stdin_offset++] = '\0';
         if (byte == '\n') {
-            if (!run_line(client)) {
+            bool handled = run_line(client);
+            quiz_wipe(client->line, client->line_used);
+            if (!handled) {
                 return false;
             }
             client->line_used = 0;
@@ -192,13 +281,24 @@ static bool consume_stdin(Client *client)
         }
     }
     if (client->stdin_eof && client->pending_op == NULL) {
-        if ((client->line_used != 0 || client->discard_line) && !run_line(client)) {
-            return false;
+        if (client->line_used != 0 || client->discard_line) {
+            bool handled = run_line(client);
+            quiz_wipe(client->line, client->line_used);
+            if (!handled) {
+                return false;
+            }
+        }
+        if (client->password_op != NULL) {
+            client->password_op = NULL;
+            fputs("Missing password\n", stderr);
+            if (!restore_echo(client)) {
+                return false;
+            }
         }
         client->line_used = 0;
         client->discard_line = false;
         if (client->pending_op == NULL) {
-            return send_command(client, "QUIT", false);
+            return send_command(client, "QUIT", false, NULL);
         }
     }
     return true;
@@ -247,7 +347,7 @@ static bool socket_ready(Client *client, short events)
 static bool run_client(Client *client)
 {
     client->last_request_ms = quiz_now(quiz_monotonic_clock);
-    while (!client->finished) {
+    while (!client->finished && !interrupted) {
         if (!consume_stdin(client)) {
             return false;
         }
@@ -259,7 +359,7 @@ static bool run_client(Client *client)
             return false;
         }
         if (client->pending_op == NULL && elapsed >= HEARTBEAT_MS &&
-            !send_command(client, "PING", true)) {
+            !send_command(client, "PING", true, NULL)) {
             return false;
         }
         show_prompt(client);
@@ -308,10 +408,24 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    Client client = {.fd = fd, .interactive = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)};
+    struct sigaction action = {.sa_handler = interrupt_client};
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) != 0 || sigaction(SIGTERM, &action, NULL) != 0 ||
+        sigaction(SIGHUP, &action, NULL) != 0 || sigaction(SIGQUIT, &action, NULL) != 0) {
+        perror("Install signal handlers");
+        close(fd);
+        return EXIT_FAILURE;
+    }
+
+    bool terminal_input = isatty(STDIN_FILENO);
+    Client client = {.fd = fd, .terminal_input = terminal_input,
+                     .interactive = terminal_input && isatty(STDOUT_FILENO)};
     bool success = run_client(&client);
+    success = restore_echo(&client) && success;
+    quiz_wipe(client.line, sizeof(client.line));
+    quiz_wipe(client.stdin_chunk, sizeof(client.stdin_chunk));
     quiz_input_clear(&client.input);
     quiz_output_clear(&client.output);
     close(fd);
-    return success ? EXIT_SUCCESS : EXIT_FAILURE;
+    return interrupted ? 128 + interrupted : success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

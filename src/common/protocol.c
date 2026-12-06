@@ -321,6 +321,19 @@ QuizRequestStatus quiz_request_parse(const char *body, size_t size, QuizRequest 
     return QUIZ_REQUEST_VALID;
 }
 
+static void wipe_string(cJSON *value)
+{
+    if (cJSON_IsString(value)) {
+        quiz_wipe(value->valuestring, strlen(value->valuestring));
+    }
+}
+
+void quiz_request_clear(QuizRequest *request)
+{
+    wipe_string(field(field(request->message, "data"), "password"));
+    cJSON_Delete(request->message);
+}
+
 bool quiz_incoming_parse(const char *body, size_t size, QuizIncoming *incoming)
 {
     *incoming = (QuizIncoming){0};
@@ -383,14 +396,17 @@ static cJSON *message_header(const char *kind, int id, const char *op)
     return root;
 }
 
-static QuizIO enqueue_json(QuizOutput *output, cJSON *root)
+static QuizIO enqueue_json(QuizOutput *output, cJSON *root, cJSON *secret)
 {
     char *body = root == NULL ? NULL : cJSON_PrintUnformatted(root);
+    wipe_string(secret);
     cJSON_Delete(root);
     if (body == NULL) {
         return QUIZ_IO_NO_MEMORY;
     }
-    QuizIO result = quiz_output_push(output, body, strlen(body));
+    size_t size = strlen(body);
+    QuizIO result = quiz_output_push(output, body, size);
+    quiz_wipe(body, size);
     cJSON_free(body);
     return result;
 }
@@ -402,14 +418,41 @@ QuizIO quiz_send_request(QuizOutput *output, int id, const char *op)
         cJSON_Delete(root);
         return QUIZ_IO_NO_MEMORY;
     }
-    return enqueue_json(output, root);
+    return enqueue_json(output, root, NULL);
+}
+
+QuizIO quiz_send_credentials(QuizOutput *output, int id, const char *op,
+                             const char *username, const char *password)
+{
+    cJSON *root = message_header("REQUEST", id, op);
+    cJSON *data = cJSON_AddObjectToObject(root, "data");
+    if (data == NULL || cJSON_AddStringToObject(data, "username", username) == NULL) {
+        cJSON_Delete(root);
+        return QUIZ_IO_NO_MEMORY;
+    }
+    cJSON *secret = cJSON_AddStringToObject(data, "password", password);
+    if (secret == NULL) {
+        cJSON_Delete(root);
+        return QUIZ_IO_NO_MEMORY;
+    }
+    return enqueue_json(output, root, secret);
 }
 
 QuizIO quiz_send_response(QuizOutput *output, const QuizRequest *request,
-                          const char *error, const char *message, int64_t server_time_ms)
+                          const char *error, const char *message, int64_t server_time_ms,
+                          cJSON *data)
 {
     cJSON *root = message_header("RESPONSE", request->id, request->op);
     if (root == NULL || cJSON_AddBoolToObject(root, "ok", error == NULL) == NULL) {
+        cJSON_Delete(root);
+        cJSON_Delete(data);
+        return QUIZ_IO_NO_MEMORY;
+    }
+    if (data != NULL && error == NULL && cJSON_AddItemToObject(root, "data", data)) {
+        return enqueue_json(output, root, NULL);
+    }
+    if (data != NULL) {
+        cJSON_Delete(data);
         cJSON_Delete(root);
         return QUIZ_IO_NO_MEMORY;
     }
@@ -429,7 +472,7 @@ QuizIO quiz_send_response(QuizOutput *output, const QuizRequest *request,
         cJSON_Delete(root);
         return QUIZ_IO_NO_MEMORY;
     }
-    return enqueue_json(output, root);
+    return enqueue_json(output, root, NULL);
 }
 
 bool quiz_parse_port(const char *text, uint16_t *port)

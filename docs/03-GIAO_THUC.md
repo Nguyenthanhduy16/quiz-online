@@ -39,7 +39,7 @@ Event không có request ID, gồm `v`, `kind`, `seq`, `event`, `data`:
 - `id` là integer 1-2147483647, tăng nghiêm ngặt trong một connection; reconnect bắt đầu lại từ 1. ID lặp/giảm là lỗi protocol, đóng kết nối để tránh ghép nhầm response. Hết miền ID thì reconnect.
 - Response luôn echo ID/op của request. Op không tồn tại trả `UNKNOWN_OPERATION`.
 - `seq` tăng từ 1 theo từng connection; không dùng để replay qua reconnect. Nguồn sự thật sau reconnect là GET/list.
-- Request được xử lý theo thứ tự frame; response tương ứng được enqueue theo thứ tự. Event có thể xen giữa các response. Trong cùng một handler, response cho người gọi được enqueue trước event do handler đó tạo ra cho chính họ.
+- Request được xử lý theo thứ tự frame. Response đồng bộ được enqueue theo thứ tự xử lý. REGISTER/LOGIN chờ worker nên response cho PING, QUIT hoặc một command bị từ chối vì AUTH_PENDING có thể đến trước response auth. Client gửi nhiều request phải ghép response theo `id`; QUIT có thể đóng kết nối trước khi job auth hoàn tất. Event có thể xen giữa các response. Trong cùng một handler, response cho người gọi được enqueue trước event do handler đó tạo ra cho chính họ.
 - V1 client chính thức chỉ giữ một request đang chờ; server vẫn phải parse đúng nhiều request đã được gộp trong stream.
 - `message` phục vụ người đọc, client xử lý theo `error.code`, không so khớp câu tiếng Việt.
 
@@ -109,6 +109,8 @@ null
 {kind:"ROOM_MEMBER", room_id, state, attempt_id:integer|null}
 {kind:"PRACTICE", attempt_id}
 ```
+
+Trong M1, LOGIN trả `active_context: null`. Với những lệnh phòng/bài trong bảng, khách nhận `AUTH_REQUIRED`; phiên đã đăng nhập nhận `UNKNOWN_OPERATION` cho đến khi mốc triển khai lệnh tương ứng hoàn thành.
 
 ROOM_GET: chỉ chủ phòng và các thành viên được thấy `participants: [{user:User, online:boolean}]`; thành viên có bài nhận `attempt_id` của mình, không nhận ID bài người khác. Chủ phòng không nhận attempt_id của thí sinh qua endpoint này. Người ngoài không thấy hai trường này. Xem điểm người khác chỉ dùng ROOM_RESULTS với quyền chủ phòng.
 

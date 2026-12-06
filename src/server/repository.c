@@ -1,10 +1,13 @@
 #include "quiz/repository.h"
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
 enum { SCHEMA_VERSION = 1, BUSY_TIMEOUT_MS = 20 };
+
+#define PASSWORD_ALGORITHM "pbkdf2_hmac_sha256"
 
 static const char migration_001[] = {
 #include "migration_001.h"
@@ -142,4 +145,78 @@ int quiz_repository_open(sqlite3 **database, const char *path, char **error)
         *database = NULL;
     }
     return result;
+}
+
+int quiz_repository_find_user(sqlite3 *database, const char *username, QuizCredentials *credentials)
+{
+    const char *sql = "SELECT id, password_iterations, password_salt, password_hash "
+                      "FROM users WHERE username = ? AND password_algorithm = '" PASSWORD_ALGORITHM "'";
+    sqlite3_stmt *statement = NULL;
+    int result = sqlite3_prepare_v2(database, sql, -1, &statement, NULL);
+    if (result == SQLITE_OK) {
+        result = sqlite3_bind_text(statement, 1, username, -1, SQLITE_STATIC);
+    }
+    if (result == SQLITE_OK) {
+        result = sqlite3_step(statement);
+    }
+    if (result == SQLITE_ROW) {
+        sqlite3_int64 iterations = sqlite3_column_int64(statement, 1);
+        const void *salt = sqlite3_column_blob(statement, 2);
+        const void *hash = sqlite3_column_blob(statement, 3);
+        if (iterations < 1 || iterations > INT_MAX || salt == NULL || hash == NULL ||
+            sqlite3_column_bytes(statement, 2) != QUIZ_SALT_BYTES ||
+            sqlite3_column_bytes(statement, 3) != QUIZ_HASH_BYTES) {
+            result = SQLITE_CORRUPT;
+        } else {
+            credentials->user_id = sqlite3_column_int64(statement, 0);
+            credentials->iterations = (int)iterations;
+            memcpy(credentials->salt, salt, QUIZ_SALT_BYTES);
+            memcpy(credentials->hash, hash, QUIZ_HASH_BYTES);
+            result = SQLITE_OK;
+        }
+    } else if (result == SQLITE_DONE) {
+        result = SQLITE_NOTFOUND;
+    }
+    int finalized = sqlite3_finalize(statement);
+    return result == SQLITE_OK ? finalized : result;
+}
+
+int quiz_repository_create_user(sqlite3 *database, const char *username,
+                                const QuizCredentials *credentials, sqlite3_int64 created_at_ms,
+                                sqlite3_int64 *user_id)
+{
+    const char *sql = "INSERT INTO users (username, password_algorithm, password_iterations, "
+                      "password_salt, password_hash, created_at_ms) VALUES (?, '"
+                      PASSWORD_ALGORITHM "', ?, ?, ?, ?)";
+    sqlite3_stmt *statement = NULL;
+    int result = sqlite3_prepare_v2(database, sql, -1, &statement, NULL);
+    if (result == SQLITE_OK) {
+        result = sqlite3_bind_text(statement, 1, username, -1, SQLITE_STATIC);
+    }
+    if (result == SQLITE_OK) {
+        result = sqlite3_bind_int(statement, 2, credentials->iterations);
+    }
+    if (result == SQLITE_OK) {
+        result = sqlite3_bind_blob(statement, 3, credentials->salt, QUIZ_SALT_BYTES, SQLITE_STATIC);
+    }
+    if (result == SQLITE_OK) {
+        result = sqlite3_bind_blob(statement, 4, credentials->hash, QUIZ_HASH_BYTES, SQLITE_STATIC);
+    }
+    if (result == SQLITE_OK) {
+        result = sqlite3_bind_int64(statement, 5, created_at_ms);
+    }
+    if (result == SQLITE_OK) {
+        result = sqlite3_step(statement);
+        if (result == SQLITE_CONSTRAINT) {
+            result = sqlite3_extended_errcode(database);
+        }
+    }
+    int finalized = sqlite3_finalize(statement);
+    if (result != SQLITE_DONE) {
+        return result;
+    }
+    if (finalized == SQLITE_OK) {
+        *user_id = sqlite3_last_insert_rowid(database);
+    }
+    return finalized;
 }

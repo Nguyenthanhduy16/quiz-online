@@ -56,7 +56,7 @@ quiz-online/
   docs/
 ```
 
-Đây là cấu trúc mục tiêu đến M6. M0 đã có mã framing, giao thức, đồng hồ, server và CLI cơ bản, migration và kiểm thử. CLI M0 nằm trong `src/client/main.c`; tách module khi các chức năng tiếp theo cần đến.
+Đây là cấu trúc mục tiêu đến M6. M0 có mã framing, giao thức, đồng hồ, server và CLI cơ bản, migration và kiểm thử. M1 bổ sung `auth.c` và `auth_workers.c`; vòng lặp server điều phối phiên và kiểm tra đăng nhập. CLI hiện nằm trong `src/client/main.c`.
 
 ## 3. Vòng lặp server
 
@@ -116,7 +116,7 @@ Mỗi `connection` có `connection_id` tăng dần trong vòng đời server, fd
 ## 6. Auth worker và các tác vụ có thể chặn
 
 - Hai worker, hàng đợi tối đa 32 job; đầy trả `SERVER_BUSY`. Mỗi connection tối đa một job auth đang chạy; command khác ngoài PING/QUIT trong AUTH_PENDING trả `AUTH_PENDING`.
-- Main thread đọc record cần verify, worker tính hash, trả `job_id`, `connection_id`, kết quả. Pipe chỉ đánh thức main; completion queue có khóa chứa dữ liệu.
+- Main thread đọc record cần verify, worker tính hash và trả kết quả kèm `connection_id` và `request_id` của job. Pipe đánh thức main; completion queue có khóa chứa dữ liệu. Tổng số job đang chờ, đang tính và chờ nhận kết quả tối đa 34.
 - Main kiểm tra connection còn tồn tại và đúng thế hệ, username còn hợp lệ/không bị chiếm phiên trước khi commit. Hai đăng ký đồng thời cùng username: UNIQUE của DB quyết định, một bên nhận `USERNAME_TAKEN`.
 - Không gọi mạng, SQLite hoặc phát event từ worker. Xóa buffer mật khẩu sau khi dùng; không log job payload.
 - SQLite transaction nhỏ, prepared statement; đặt busy timeout tối đa 20 ms và trả `STORAGE_BUSY`, không retry vô hạn trong event loop. DB hỏng/đĩa đầy trả `STORAGE_ERROR`, không ACK thành công.

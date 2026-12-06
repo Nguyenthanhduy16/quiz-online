@@ -64,5 +64,6 @@ ssize_t quiz_socket_send(void *context, const void *bytes, size_t size);
 void quiz_output_clear(QuizOutput *output);
 
 int quiz_set_nonblocking(int fd);
+void quiz_wipe(void *buffer, size_t size);
 
 #endif

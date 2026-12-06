@@ -43,27 +43,35 @@ def receive(connection):
     return json.loads(read_exact(connection, size))
 
 
-class TransportTests(unittest.TestCase):
+class ServerTestCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="quiz-integration-")
         self.addCleanup(directory.cleanup)
-        root = Path(directory.name)
-        self.log = root / "server.jsonl"
+        self.root = Path(directory.name)
+        self.log = self.root / "server.jsonl"
+        self.database = self.root / "quiz.db"
+        self.server = None
+        self.addCleanup(self.stop_server)
+        self.start_server()
+
+    def start_server(self):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             self.port = reservation.getsockname()[1]
-        server = subprocess.Popen(
-            [BIN / "quiz_server", "--port", str(self.port), "--db", root / "quiz.db",
+        self.server = subprocess.Popen(
+            [BIN / "quiz_server", "--port", str(self.port), "--db", self.database,
              "--log", self.log],
-            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        self.addCleanup(self.stop_server, server)
-        ready, _, _ = select.select([server.stdout], [], [], 5)
+        ready, _, _ = select.select([self.server.stdout], [], [], 5)
         self.assertTrue(ready, "Timed out waiting for server startup")
-        self.assertEqual(server.stdout.readline().strip(), f"Listening on 127.0.0.1:{self.port}")
-        self.assertEqual((root / "quiz.db").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.server.stdout.readline().strip(), f"Listening on 127.0.0.1:{self.port}")
+        self.assertEqual(self.database.stat().st_mode & 0o777, 0o600)
 
-    def stop_server(self, server):
+    def stop_server(self):
+        server, self.server = self.server, None
+        if server is None:
+            return
         if server.poll() is None:
             server.terminate()
         try:
@@ -102,6 +110,8 @@ class TransportTests(unittest.TestCase):
         records = self.log.read_text(encoding="utf-8").splitlines(keepends=True)
         return [json.loads(line) for line in records if line.endswith("\n")]
 
+
+class TransportTests(ServerTestCase):
     def test_two_clients_are_independent_and_quit_flushes(self):
         first, second = self.connect(), self.connect()
         self.assert_ping(first, 1)
@@ -248,7 +258,7 @@ class TransportTests(unittest.TestCase):
             input="help\nping\nping", capture_output=True, text=True, timeout=5, check=True,
         )
         lines = client.stdout.splitlines()
-        self.assertEqual(lines[0], "Commands: ping, help, quit")
+        self.assertEqual(lines[0], "Commands: register <username>, login <username>, logout, ping, help, quit")
         responses = [json.loads(line.removeprefix("RESPONSE ")) for line in lines[1:]]
         self.assertEqual([(reply["id"], reply["op"]) for reply in responses],
                          [(1, "PING"), (2, "PING"), (3, "QUIT")])

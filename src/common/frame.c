@@ -14,6 +14,14 @@ struct QuizOutputFrame {
     unsigned char bytes[];
 };
 
+void quiz_wipe(void *buffer, size_t size)
+{
+    volatile unsigned char *bytes = buffer;
+    while (size-- > 0) {
+        *bytes++ = 0;
+    }
+}
+
 static size_t smaller(size_t a, size_t b)
 {
     return a < b ? a : b;
@@ -73,10 +81,12 @@ static QuizIO consume_chunk(QuizInput *input, size_t *commands,
 
         size_t take = smaller(available, input->body_size - input->body_used);
         memcpy(input->body + input->body_used, bytes, take);
+        quiz_wipe(input->chunk + input->chunk_offset, take);
         input->body_used += take;
         input->chunk_offset += take;
         if (input->body_used == input->body_size) {
             QuizIO result = handler(context, input->body, input->body_size);
+            quiz_wipe(input->body, input->body_size);
             free(input->body);
             input->body = NULL;
             input->body_used = 0;
@@ -123,8 +133,9 @@ QuizIO quiz_input_read(QuizInput *input, int fd, bool readable, QuizClock clock,
 
 void quiz_input_clear(QuizInput *input)
 {
+    quiz_wipe(input->body, input->body_used);
     free(input->body);
-    *input = (QuizInput){0};
+    quiz_wipe(input, sizeof(*input));
 }
 
 QuizIO quiz_output_push(QuizOutput *output, const char *body, size_t size)
@@ -162,6 +173,7 @@ static void pop_frame(QuizOutput *output)
     if (output->head == NULL) {
         output->tail = NULL;
     }
+    quiz_wipe(frame->bytes, frame->size);
     free(frame);
 }
 

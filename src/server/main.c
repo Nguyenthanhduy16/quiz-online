@@ -156,6 +156,7 @@ int main(int argc, char **argv)
 
     int exit_code = EXIT_FAILURE;
     sqlite3 *database = NULL;
+    QuizAuthWorkers *workers = NULL;
     char *error = NULL;
     struct sigaction action = {.sa_handler = stop_server};
     sigemptyset(&action.sa_mask);
@@ -164,6 +165,9 @@ int main(int argc, char **argv)
     } else if (quiz_repository_open(&database, options.db_path, &error) != SQLITE_OK) {
         fprintf(stderr, "Open SQLite repository: %s\n", error == NULL ? "SQLite error" : error);
         quiz_audit_event(&log, "STORAGE_ERROR", 0, NULL, "STORAGE_ERROR");
+    } else if ((workers = quiz_auth_workers_create()) == NULL) {
+        perror("Start authentication workers");
+        quiz_audit_event(&log, "AUTH_WORKER_ERROR", 0, NULL, "INTERNAL_ERROR");
     } else {
         int listener = open_listener(address);
         if (listener < 0) {
@@ -174,12 +178,15 @@ int main(int argc, char **argv)
             printf("Listening on %s:%u\n", options.host, (unsigned)options.port);
             fflush(stdout);
 
-            int result = quiz_run_server(listener, &log, &stopping,
+            int result = quiz_run_server(listener, database, workers, &log, &stopping,
                                          quiz_monotonic_clock, quiz_realtime_clock);
             close(listener);
-            quiz_audit_event(&log, "SERVER_STOPPED", 0, NULL, result == 0 ? NULL : "SOCKET_ERROR");
+            quiz_audit_event(&log, "SERVER_STOPPED", 0, NULL, result == 0 ? NULL : "INTERNAL_ERROR");
             exit_code = result == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
         }
+    }
+    if (workers != NULL) {
+        quiz_auth_workers_destroy(workers);
     }
     sqlite3_free(error);
     sqlite3_close(database);

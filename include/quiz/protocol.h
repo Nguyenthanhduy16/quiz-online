@@ -6,7 +6,12 @@
 #include <cJSON.h>
 #include <stdint.h>
 
-enum { QUIZ_PROTOCOL_VERSION = 1, QUIZ_REQUEST_ID_MAX = 2147483647 };
+enum {
+    QUIZ_PROTOCOL_VERSION = 1,
+    QUIZ_REQUEST_ID_MAX = 2147483647,
+    QUIZ_USERNAME_MAX = 32,
+    QUIZ_PASSWORD_MAX = 128
+};
 
 typedef struct {
     cJSON *message;
@@ -31,10 +36,15 @@ typedef struct {
 } QuizIncoming;
 
 QuizRequestStatus quiz_request_parse(const char *body, size_t size, QuizRequest *request);
+void quiz_request_clear(QuizRequest *request);
 bool quiz_incoming_parse(const char *body, size_t size, QuizIncoming *incoming);
 QuizIO quiz_send_request(QuizOutput *output, int id, const char *op);
+QuizIO quiz_send_credentials(QuizOutput *output, int id, const char *op,
+                             const char *username, const char *password);
+/* Takes ownership of optional data. */
 QuizIO quiz_send_response(QuizOutput *output, const QuizRequest *request,
-                          const char *error, const char *message, int64_t server_time_ms);
+                          const char *error, const char *message, int64_t server_time_ms,
+                          cJSON *data);
 bool quiz_parse_port(const char *text, uint16_t *port);
 
 #endif

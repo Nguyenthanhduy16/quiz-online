@@ -200,7 +200,7 @@ File seed chỉ ở server, dạng:
 - Tính toán trong worker; kiểm tra lỗi RNG/hash, không tạo tài khoản nếu thất bại. Lỗi đăng nhập không phân biệt tài khoản không tồn tại; có thể verify với dummy record để giảm khác biệt đường xử lý.
 - Không ghi mật khẩu/hash/salt vào log, không gửi lại chúng trong response. File DB có quyền truy cập chỉ cho tài khoản chạy server theo môi trường demo.
 
-Session map trong RAM: `user_id -> connection_id`. Tạo sau verify và recheck phiên; xóa khi logout/close. Không lưu password trong struct session. Job hoàn thành cho connection đã đóng phải bị bỏ và giải phóng bộ nhớ.
+Main thread lưu `user_id` trên kết nối đã đăng nhập và tra phiên theo `user_id` trong tối đa 128 kết nối. Gán sau khi verify thành công và kiểm tra tài khoản còn trống phiên. Logout xóa `user_id`; đóng kết nối giải phóng cả phiên. Khi nhận kết quả worker, server kiểm tra cả `connection_id` và `request_id` của job trước khi ghi tài khoản hoặc gán phiên.
 
 ### Log
 

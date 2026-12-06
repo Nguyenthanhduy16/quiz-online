@@ -11,20 +11,22 @@ CJSON_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libcjson)
 CJSON_LIBS ?= $(shell $(PKG_CONFIG) --libs libcjson)
 SQLITE_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags sqlite3)
 SQLITE_LIBS ?= $(shell $(PKG_CONFIG) --libs sqlite3)
+CRYPTO_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libcrypto)
+CRYPTO_LIBS ?= $(shell $(PKG_CONFIG) --libs libcrypto)
 
 COMMON := frame protocol time_util
 COMMON_OBJS := $(addprefix $(BUILD_DIR)/src/common/,$(addsuffix .o,$(COMMON)))
-SERVER_OBJS := $(addprefix $(BUILD_DIR)/src/server/,main.o event_loop.o repository.o audit_log.o)
+SERVER_OBJS := $(addprefix $(BUILD_DIR)/src/server/,main.o event_loop.o repository.o audit_log.o auth.o auth_workers.o)
 CLIENT_OBJS := $(BUILD_DIR)/src/client/main.o
-TEST_OBJS := $(addprefix $(BUILD_DIR)/tests/unit/,test_frame.o test_repository.o)
-TEST_BINS := $(BUILD_DIR)/tests/unit/test_frame $(BUILD_DIR)/tests/unit/test_repository
+TEST_OBJS := $(addprefix $(BUILD_DIR)/tests/unit/,test_frame.o test_repository.o test_session.o)
+TEST_BINS := $(TEST_OBJS:.o=)
 
 .PHONY: all test test-integration test-sanitize
 all: $(BIN_DIR)/quiz_server $(BIN_DIR)/quiz_client
 
 $(BIN_DIR)/quiz_server: $(SERVER_OBJS) $(COMMON_OBJS)
 	@mkdir -p $(@D)
-	$(CC) $(LDFLAGS) $^ $(CJSON_LIBS) $(SQLITE_LIBS) $(LDLIBS) -o $@
+	$(CC) $(LDFLAGS) $^ $(CJSON_LIBS) $(SQLITE_LIBS) $(CRYPTO_LIBS) -pthread $(LDLIBS) -o $@
 
 $(BIN_DIR)/quiz_client: $(CLIENT_OBJS) $(COMMON_OBJS)
 	@mkdir -p $(@D)
@@ -42,6 +44,7 @@ $(BUILD_DIR)/migration_001.h: migrations/001_init.sql
 
 $(BUILD_DIR)/src/server/repository.o: CPPFLAGS += -I$(BUILD_DIR)
 $(BUILD_DIR)/src/server/repository.o: $(BUILD_DIR)/migration_001.h
+$(BUILD_DIR)/src/server/auth_workers.o: CPPFLAGS += $(CRYPTO_CFLAGS) -pthread
 
 $(BUILD_DIR)/tests/unit/test_frame: $(BUILD_DIR)/tests/unit/test_frame.o $(COMMON_OBJS)
 	$(CC) $(LDFLAGS) $^ $(CJSON_LIBS) $(LDLIBS) -o $@
@@ -49,9 +52,13 @@ $(BUILD_DIR)/tests/unit/test_frame: $(BUILD_DIR)/tests/unit/test_frame.o $(COMMO
 $(BUILD_DIR)/tests/unit/test_repository: $(BUILD_DIR)/tests/unit/test_repository.o $(BUILD_DIR)/src/server/repository.o
 	$(CC) $(LDFLAGS) $^ $(SQLITE_LIBS) $(LDLIBS) -o $@
 
+$(BUILD_DIR)/tests/unit/test_session: $(BUILD_DIR)/tests/unit/test_session.o $(COMMON_OBJS) $(addprefix $(BUILD_DIR)/src/server/,auth.o auth_workers.o repository.o)
+	$(CC) $(LDFLAGS) $^ $(CJSON_LIBS) $(SQLITE_LIBS) $(CRYPTO_LIBS) -pthread $(LDLIBS) -o $@
+
 test: $(TEST_BINS)
 	$(BUILD_DIR)/tests/unit/test_frame
 	$(BUILD_DIR)/tests/unit/test_repository
+	$(BUILD_DIR)/tests/unit/test_session
 
 test-integration: all
 	QUIZ_BIN_DIR="$(abspath $(BIN_DIR))" $(PYTHON) -m unittest discover -s tests/integration -v

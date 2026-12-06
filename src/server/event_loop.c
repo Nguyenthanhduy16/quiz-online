@@ -1,5 +1,5 @@
 #include "quiz/event_loop.h"
-#include "quiz/protocol.h"
+#include "quiz/auth.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -13,7 +13,6 @@ enum {
     MAX_CONNECTIONS = 128,
     ACCEPT_BUDGET = 16,
     POLL_INTERVAL_MS = 100,
-    GUEST_IDLE_MS = 60000,
     CLOSE_TIMEOUT_MS = 1000
 };
 
@@ -26,53 +25,113 @@ typedef struct {
     int64_t last_activity_ms;
     int64_t close_at_ms;
     int last_request_id;
+    int64_t user_id;
+    int auth_request_id;
+    const char *auth_operation;
 } Connection;
 
 typedef struct {
-    Connection *connection;
+    sqlite3 *database;
+    QuizAuthWorkers *workers;
+    QuizAuditLog *log;
     QuizClock monotonic;
     QuizClock realtime;
+} Server;
+
+typedef struct {
+    Connection *connection;
+    const Server *server;
 } Dispatch;
+
+static const QuizAuthError unsupported_version = {"UNSUPPORTED_VERSION", "Unsupported protocol version."};
+static const QuizAuthError invalid_envelope = {"INVALID_ARGUMENT", "Invalid request envelope."};
+static const QuizAuthError unknown_operation = {"UNKNOWN_OPERATION", "Unknown operation."};
+static const QuizAuthError expected_empty_data = {"INVALID_ARGUMENT", "This operation requires an empty data object."};
+static const QuizAuthError logout_failed = {"INTERNAL_ERROR", "Could not complete logout."};
+
+static void audit_auth(QuizAuditLog *log, const Connection *connection, const QuizRequest *request,
+                       int64_t user_id, const char *code, int64_t duration_ms)
+{
+    quiz_audit_request(log, request->op, connection->id, connection->peer, request->id,
+                       user_id, code, duration_ms);
+    if (code != NULL && strcmp(code, "SERVER_BUSY") == 0) {
+        quiz_audit_request(log, "AUTH_QUEUE_FULL", connection->id, connection->peer, request->id,
+                           user_id, code, duration_ms);
+    } else if (code != NULL && (strcmp(code, "STORAGE_ERROR") == 0 || strcmp(code, "STORAGE_BUSY") == 0)) {
+        quiz_audit_request(log, "STORAGE_ERROR", connection->id, connection->peer, request->id,
+                           user_id, code, duration_ms);
+    }
+}
 
 static QuizIO handle_request(void *context, const char *body, size_t size)
 {
     Dispatch *dispatch = context;
     Connection *connection = dispatch->connection;
+    const Server *server = dispatch->server;
     QuizRequest request;
     QuizRequestStatus status = quiz_request_parse(body, size, &request);
     if (status == QUIZ_REQUEST_FATAL || request.id <= connection->last_request_id) {
-        cJSON_Delete(request.message);
+        quiz_request_clear(&request);
         return QUIZ_IO_PROTOCOL;
     }
 
-    int64_t now = quiz_now(dispatch->monotonic);
+    int64_t now = quiz_now(server->monotonic);
     connection->last_request_id = request.id;
-    const char *error = NULL;
-    const char *message = NULL;
+    const QuizAuthError *error = NULL;
+    cJSON *data = NULL;
     bool close_after = false;
     if (status == QUIZ_REQUEST_UNSUPPORTED) {
-        error = "UNSUPPORTED_VERSION";
-        message = "Unsupported protocol version.";
+        error = &unsupported_version;
         close_after = true;
     } else if (status == QUIZ_REQUEST_INVALID) {
-        error = "INVALID_ARGUMENT";
-        message = "Invalid request envelope.";
+        error = &invalid_envelope;
     } else {
         connection->last_activity_ms = now;
-        if (strcmp(request.op, "PING") != 0 && strcmp(request.op, "QUIT") != 0) {
-            error = "UNKNOWN_OPERATION";
-            message = "Unknown operation.";
+        QuizOperation op = quiz_operation(request.op);
+        int64_t actor_id = connection->user_id;
+        if (connection->auth_request_id != 0 && op != QUIZ_OP_PING && op != QUIZ_OP_QUIT) {
+            error = &quiz_auth_pending;
+        } else if ((op == QUIZ_OP_LOGOUT || op == QUIZ_OP_PROTECTED) && actor_id == 0) {
+            error = &quiz_auth_required;
+            quiz_audit_request(server->log, "PERMISSION_DENIED", connection->id, connection->peer,
+                               request.id, actor_id, error->code, 0);
+        } else if (op == QUIZ_OP_REGISTER || op == QUIZ_OP_LOGIN) {
+            error = actor_id != 0 ? &quiz_already_authenticated :
+                quiz_auth_start(server->workers, server->database, &request, connection->id,
+                                now, op == QUIZ_OP_REGISTER);
+            if (error == NULL) {
+                connection->auth_request_id = request.id;
+                connection->auth_operation = op == QUIZ_OP_REGISTER ? "REGISTER" : "LOGIN";
+                quiz_request_clear(&request);
+                return QUIZ_IO_READY;
+            }
+        } else if (op == QUIZ_OP_UNKNOWN || op == QUIZ_OP_PROTECTED) {
+            error = &unknown_operation;
         } else if (request.data->child != NULL) {
-            error = "INVALID_ARGUMENT";
-            message = "This operation requires an empty data object.";
+            error = &expected_empty_data;
+        } else if (op == QUIZ_OP_LOGOUT) {
+            data = cJSON_CreateObject();
+            if (cJSON_AddBoolToObject(data, "logged_out", true) == NULL) {
+                cJSON_Delete(data);
+                data = NULL;
+                error = &logout_failed;
+            } else {
+                connection->user_id = 0;
+            }
         } else {
-            close_after = strcmp(request.op, "QUIT") == 0;
+            close_after = op == QUIZ_OP_QUIT;
+        }
+        if (op == QUIZ_OP_REGISTER || op == QUIZ_OP_LOGIN || op == QUIZ_OP_LOGOUT) {
+            audit_auth(server->log, connection, &request, actor_id, error == NULL ? NULL : error->code,
+                       quiz_now(server->monotonic) - now);
         }
     }
 
-    QuizIO result = quiz_send_response(&connection->output, &request, error, message,
-                                       quiz_now(dispatch->realtime));
-    cJSON_Delete(request.message);
+    QuizIO result = quiz_send_response(&connection->output, &request,
+                                       error == NULL ? NULL : error->code,
+                                       error == NULL ? NULL : error->message,
+                                       quiz_now(server->realtime), data);
+    quiz_request_clear(&request);
     if (result == QUIZ_IO_READY && close_after) {
         connection->close_at_ms = now + CLOSE_TIMEOUT_MS;
         return QUIZ_IO_STOP;
@@ -86,7 +145,12 @@ static void close_connection(Connection **slot, QuizAuditLog *log)
     close(connection->fd);
     quiz_input_clear(&connection->input);
     quiz_output_clear(&connection->output);
-    quiz_audit_event(log, "DISCONNECT", connection->id, connection->peer, NULL);
+    if (connection->auth_request_id != 0) {
+        quiz_audit_request(log, connection->auth_operation, connection->id, connection->peer,
+                           connection->auth_request_id, 0, "CONNECTION_CLOSED", -1);
+    }
+    quiz_audit_request(log, "DISCONNECT", connection->id, connection->peer, 0,
+                       connection->user_id, NULL, -1);
     free(connection);
     *slot = NULL;
 }
@@ -152,7 +216,8 @@ static const char *expired(Connection *connection, int64_t now)
     if (quiz_input_expired(&connection->input, now)) {
         return "FRAME_TIMEOUT";
     }
-    return now - connection->last_activity_ms >= GUEST_IDLE_MS ? "IDLE_TIMEOUT" : NULL;
+    return now >= quiz_session_idle_deadline(connection->last_activity_ms, connection->user_id) ?
+        "IDLE_TIMEOUT" : NULL;
 }
 
 static int64_t next_deadline(const Connection *connection)
@@ -160,18 +225,49 @@ static int64_t next_deadline(const Connection *connection)
     if (connection->close_at_ms != 0) {
         return connection->close_at_ms;
     }
-    int64_t idle_at = connection->last_activity_ms + GUEST_IDLE_MS;
+    int64_t idle_at = quiz_session_idle_deadline(connection->last_activity_ms, connection->user_id);
     int64_t frame_at = quiz_input_deadline(&connection->input);
     return idle_at < frame_at ? idle_at : frame_at;
 }
 
-static bool service_connection(Connection *connection, short events, QuizAuditLog *log,
-                               QuizClock monotonic, QuizClock realtime)
+static bool report_io_result(QuizIO result, Connection *connection, QuizAuditLog *log)
+{
+    const char *event;
+    const char *code;
+    switch (result) {
+    case QUIZ_IO_READY:
+    case QUIZ_IO_STOP:
+        return true;
+    case QUIZ_IO_EOF:
+        return false;
+    case QUIZ_IO_PROTOCOL:
+        event = "PROTOCOL_ERROR";
+        code = "PROTOCOL_ERROR";
+        break;
+    case QUIZ_IO_OUTPUT_LIMIT:
+        event = "SLOW_CONSUMER";
+        code = "SLOW_CONSUMER";
+        break;
+    case QUIZ_IO_NO_MEMORY:
+        event = "CONNECTION_ERROR";
+        code = "INTERNAL_ERROR";
+        break;
+    default:
+        event = "CONNECTION_ERROR";
+        code = "SOCKET_ERROR";
+        break;
+    }
+    quiz_audit_request(log, event, connection->id, connection->peer, 0, connection->user_id, code, -1);
+    return false;
+}
+
+static bool service_connection(Connection *connection, short events, const Server *server)
 {
     QuizIO result = QUIZ_IO_READY;
-    const char *timeout = expired(connection, quiz_now(monotonic));
+    const char *timeout = expired(connection, quiz_now(server->monotonic));
     if (timeout != NULL) {
-        quiz_audit_event(log, timeout, connection->id, connection->peer, timeout);
+        quiz_audit_request(server->log, timeout, connection->id, connection->peer, 0,
+                           connection->user_id, timeout, -1);
         return false;
     }
 
@@ -179,50 +275,74 @@ static bool service_connection(Connection *connection, short events, QuizAuditLo
         result = QUIZ_IO_ERROR;
     } else if (connection->close_at_ms == 0 &&
                ((events & (POLLIN | POLLHUP)) != 0 || quiz_input_pending(&connection->input))) {
-        Dispatch dispatch = {connection, monotonic, realtime};
+        Dispatch dispatch = {connection, server};
         result = quiz_input_read(&connection->input, connection->fd,
                                  (events & (POLLIN | POLLHUP)) != 0,
-                                 monotonic, handle_request, &dispatch);
+                                 server->monotonic, handle_request, &dispatch);
     }
 
     if ((result == QUIZ_IO_READY || result == QUIZ_IO_STOP) && (events & POLLOUT) != 0) {
         result = quiz_output_flush(&connection->output, quiz_socket_send, &connection->fd);
     }
-    switch (result) {
-    case QUIZ_IO_READY:
-    case QUIZ_IO_STOP:
-        return (events & POLLHUP) == 0 &&
-               (connection->close_at_ms == 0 || connection->output.head != NULL);
-    case QUIZ_IO_EOF:
-        return false;
-    case QUIZ_IO_PROTOCOL:
-        quiz_audit_event(log, "PROTOCOL_ERROR", connection->id, connection->peer, "PROTOCOL_ERROR");
-        return false;
-    case QUIZ_IO_OUTPUT_LIMIT:
-        quiz_audit_event(log, "SLOW_CONSUMER", connection->id, connection->peer, "SLOW_CONSUMER");
-        return false;
-    case QUIZ_IO_NO_MEMORY:
-        quiz_audit_event(log, "CONNECTION_ERROR", connection->id, connection->peer, "INTERNAL_ERROR");
-        return false;
-    case QUIZ_IO_ERROR:
-        quiz_audit_event(log, "CONNECTION_ERROR", connection->id, connection->peer, "SOCKET_ERROR");
-        return false;
-    }
-    return false;
+    return report_io_result(result, connection, server->log) && (events & POLLHUP) == 0 &&
+           (connection->close_at_ms == 0 || connection->output.head != NULL);
 }
 
-int quiz_run_server(int listener, QuizAuditLog *log, const volatile sig_atomic_t *stopping,
-                    QuizClock monotonic, QuizClock realtime)
+static void finish_auth(const Server *server, Connection **connections, QuizAuthJob *job)
 {
+    Connection **slot = NULL;
+    bool online = false;
+    for (size_t i = 0; i < MAX_CONNECTIONS; ++i) {
+        Connection *connection = connections[i];
+        if (connection != NULL) {
+            if (connection->id == job->connection_id) {
+                slot = &connections[i];
+            }
+            if (quiz_user_owns_resource(connection->user_id, job->credentials.user_id)) {
+                online = true;
+            }
+        }
+    }
+    if (slot == NULL || (*slot)->auth_request_id != job->request_id || (*slot)->close_at_ms != 0) {
+        return;
+    }
+
+    Connection *connection = *slot;
+    QuizRequest request = {.id = job->request_id, .op = connection->auth_operation};
+    connection->auth_request_id = 0;
+    connection->auth_operation = NULL;
+    int64_t wall_now = quiz_now(server->realtime);
+    cJSON *data;
+    const QuizAuthError *error = quiz_auth_finish(server->database, job, online, wall_now, &data);
+    int64_t user_id = error == NULL ? job->credentials.user_id : 0;
+    if (error == NULL && !job->registering) {
+        connection->user_id = user_id;
+    }
+    audit_auth(server->log, connection, &request, user_id, error == NULL ? NULL : error->code,
+               quiz_now(server->monotonic) - job->started_ms);
+    QuizIO result = quiz_send_response(&connection->output, &request,
+                                       error == NULL ? NULL : error->code,
+                                       error == NULL ? NULL : error->message, wall_now, data);
+    if (!report_io_result(result, connection, server->log)) {
+        close_connection(slot, server->log);
+    }
+}
+
+int quiz_run_server(int listener, sqlite3 *database, QuizAuthWorkers *workers, QuizAuditLog *log,
+                    const volatile sig_atomic_t *stopping, QuizClock monotonic, QuizClock realtime)
+{
+    const Server server = {database, workers, log, monotonic, realtime};
     Connection *connections[MAX_CONNECTIONS] = {0};
     uint64_t next_id = 0;
     size_t cursor = 0;
     size_t free_hint = 0;
     int result = 0;
     while (!*stopping) {
-        struct pollfd fds[MAX_CONNECTIONS + 1] = {{listener, POLLIN, 0}};
+        struct pollfd fds[MAX_CONNECTIONS + 2] = {
+            {listener, POLLIN, 0}, {quiz_auth_workers_fd(workers), POLLIN, 0}
+        };
         size_t slots[MAX_CONNECTIONS];
-        size_t count = 1;
+        size_t count = 2;
         int timeout = POLL_INTERVAL_MS;
         int64_t now = quiz_now(monotonic);
         for (size_t i = 0; i < MAX_CONNECTIONS; ++i) {
@@ -246,7 +366,7 @@ int quiz_run_server(int listener, QuizAuditLog *log, const volatile sig_atomic_t
                 timeout = remaining <= 0 ? 0 : (int)remaining;
             }
             fds[count] = (struct pollfd){connection->fd, events, 0};
-            slots[count - 1] = slot;
+            slots[count - 2] = slot;
             ++count;
         }
 
@@ -262,11 +382,24 @@ int quiz_run_server(int listener, QuizAuditLog *log, const volatile sig_atomic_t
             result = -1;
             break;
         }
+        if ((fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            quiz_audit_event(log, "AUTH_WORKER_ERROR", 0, NULL, "INTERNAL_ERROR");
+            result = -1;
+            break;
+        }
 
-        for (size_t i = 1; i < count && !*stopping; ++i) {
-            Connection **slot = &connections[slots[i - 1]];
-            if (!service_connection(*slot, fds[i].revents, log, monotonic, realtime)) {
+        for (size_t i = 2; i < count && !*stopping; ++i) {
+            Connection **slot = &connections[slots[i - 2]];
+            if (!service_connection(*slot, fds[i].revents, &server)) {
                 close_connection(slot, log);
+            }
+        }
+        if (!*stopping && (fds[1].revents & POLLIN) != 0) {
+            quiz_auth_workers_drain(workers);
+            QuizAuthJob job;
+            while (!*stopping && quiz_auth_workers_take(workers, &job)) {
+                finish_auth(&server, connections, &job);
+                quiz_wipe(&job, sizeof(job));
             }
         }
         if (!*stopping && (fds[0].revents & POLLIN) != 0) {

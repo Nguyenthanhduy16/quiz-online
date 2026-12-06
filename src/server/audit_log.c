@@ -7,6 +7,13 @@
 void quiz_audit_event(QuizAuditLog *log, const char *event, uint64_t connection_id,
                       const char *peer, const char *error_code)
 {
+    quiz_audit_request(log, event, connection_id, peer, 0, 0, error_code, -1);
+}
+
+void quiz_audit_request(QuizAuditLog *log, const char *event, uint64_t connection_id,
+                        const char *peer, int request_id, int64_t user_id,
+                        const char *error_code, int64_t duration_ms)
+{
     if (log->file == NULL) {
         if (quiz_now(quiz_monotonic_clock) < log->retry_at_ms) {
             return;
@@ -27,6 +34,9 @@ void quiz_audit_event(QuizAuditLog *log, const char *event, uint64_t connection_
         cJSON_AddStringToObject(record, "outcome", error_code == NULL ? "SUCCESS" : "ERROR") != NULL &&
         (connection_id == 0 || cJSON_AddNumberToObject(record, "connection_id",
                                                        (double)connection_id) != NULL) &&
+        (request_id == 0 || cJSON_AddNumberToObject(record, "request_id", request_id) != NULL) &&
+        (user_id == 0 || cJSON_AddNumberToObject(record, "user_id", (double)user_id) != NULL) &&
+        (duration_ms < 0 || cJSON_AddNumberToObject(record, "duration_ms", (double)duration_ms) != NULL) &&
         (peer == NULL || cJSON_AddStringToObject(record, "peer", peer) != NULL) &&
         (error_code == NULL || cJSON_AddStringToObject(record, "error_code", error_code) != NULL);
     char *line = built ? cJSON_PrintUnformatted(record) : NULL;

@@ -121,12 +121,12 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
 
-Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M1/P1-01**. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
+Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M2/P2-01** để nạp và kiểm tra ngân hàng câu hỏi. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
 
 | Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
 | M0 | Hoàn thành | Build sạch, 2 bộ unit test C và 13 ca tích hợp qua TCP đều đạt ở bản thường và bản ASan/UBSan. Xem [kết quả M0](06-KIEM_THU_VA_DEMO.md#kết-quả-m0). |
-| M1 | Chưa bắt đầu | — |
+| M1 | Hoàn thành | Đăng ký, đăng nhập, đăng xuất, một phiên mỗi tài khoản và kiểm tra đăng nhập ở server. 3 bộ unit test C và 24 ca tích hợp qua TCP đạt ở bản thường và bản ASan/UBSan. Xem [kết quả M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m1). |
 | M2 | Chưa bắt đầu | — |
 | M3 | Chưa bắt đầu | — |
 | M4 | Chưa bắt đầu | — |
