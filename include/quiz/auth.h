@@ -1,35 +1,20 @@
+// Kiểm tra username/password và băm mật khẩu bằng PBKDF2-HMAC-SHA256.
 #ifndef QUIZ_AUTH_H
 #define QUIZ_AUTH_H
 
-#include "quiz/auth_workers.h"
-#include "quiz/protocol.h"
+#define SALT_LEN 16
+#define HASH_LEN 32
+#define PASSWORD_ITERATIONS 10000
 
-typedef enum {
-    QUIZ_OP_UNKNOWN,
-    QUIZ_OP_PING,
-    QUIZ_OP_QUIT,
-    QUIZ_OP_REGISTER,
-    QUIZ_OP_LOGIN,
-    QUIZ_OP_LOGOUT,
-    QUIZ_OP_PROTECTED
-} QuizOperation;
+int valid_username(const char *username);   // 3-32 ký tự [a-z0-9_]
+int valid_password(const char *password);   // 8-64 ký tự ASCII nhìn thấy được
 
-typedef struct {
-    const char *code;
-    const char *message;
-} QuizAuthError;
+int make_salt(unsigned char salt[SALT_LEN]);   // 0 nếu thành công
+int hash_password(const char *password, const unsigned char salt[SALT_LEN], int iterations,
+                  unsigned char hash[HASH_LEN]);   // 0 nếu thành công
 
-extern const QuizAuthError quiz_auth_required;
-extern const QuizAuthError quiz_auth_pending;
-extern const QuizAuthError quiz_already_authenticated;
-
-QuizOperation quiz_operation(const char *name);
-bool quiz_user_owns_resource(int64_t actor_id, int64_t owner_id);
-int64_t quiz_session_idle_deadline(int64_t last_activity_ms, int64_t user_id);
-const QuizAuthError *quiz_auth_start(QuizAuthWorkers *workers, sqlite3 *database,
-                                     const QuizRequest *request, uint64_t connection_id,
-                                     int64_t now, bool registering);
-const QuizAuthError *quiz_auth_finish(sqlite3 *database, QuizAuthJob *job, bool session_exists,
-                                      int64_t now, cJSON **data);
+// Trả về 1 nếu password khớp với hash đã lưu.
+int verify_password(const char *password, const unsigned char salt[SALT_LEN], int iterations,
+                    const unsigned char expected[HASH_LEN]);
 
 #endif

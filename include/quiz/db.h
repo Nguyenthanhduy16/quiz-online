@@ -2,9 +2,7 @@
 #ifndef QUIZ_DB_H
 #define QUIZ_DB_H
 
-#define SALT_LEN 16
-#define HASH_LEN 32
-#define PASSWORD_ITERATIONS 10000
+#include "quiz/auth.h"
 
 #include <sqlite3.h>
 
