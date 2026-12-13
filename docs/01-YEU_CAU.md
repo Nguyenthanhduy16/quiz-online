@@ -1,4 +1,4 @@
-# Đặc tả yêu cầu v1
+# Đặc tả yêu cầu v2
 
 Tham chiếu [đề bài](../DE_BAI.md), [giả định thiết kế](00-CO_SO_VA_QUYET_DINH.md). Các mã FR được dùng để nối yêu cầu với công việc và kiểm thử.
 
@@ -18,7 +18,6 @@ Vai trò chủ phòng/thí sinh phụ thuộc tài nguyên, không phải loại
 | Xem danh sách phòng | Không | Có | Có | Có |
 | Tạo phòng/luyện tập | Không | Có nếu đang rảnh | Không khi hoạt động chưa kết thúc | Không khi phòng chưa kết thúc |
 | Tham gia phòng chờ | Không | Có nếu đang rảnh | Lặp lại cùng phòng trả trạng thái hiện có | Không tham gia phòng mình |
-| Xem chi tiết phòng | Không | Chỉ thông tin công khai của phòng chờ | Có | Có |
 | Bắt đầu thi | Không | Không | Không | Có khi phòng WAITING và có thí sinh |
 | Gửi đáp án/nộp bài | Không | Không | Chỉ bài của mình còn ACTIVE | Không |
 | Xem kết quả phòng | Không | Không | Chỉ kết quả của mình khi FINISHED | Bảng điểm khi FINISHED |
@@ -29,14 +28,14 @@ Người dùng có thể xem metadata công khai của mọi phòng trong danh s
 
 | ID | Yêu cầu | Điều kiện đạt |
 | --- | --- | --- |
-| FR-01 | Xử lý truyền dòng | Nhận đúng frame chia nhỏ/gộp; không thực thi frame chưa đủ; gửi đủ dù `send()` trả thiếu |
+| FR-01 | Xử lý truyền dòng | Nhận đúng dòng bị chia nhỏ/gộp; không thực thi dòng chưa có `\n`; gửi đủ dù `send()` trả thiếu |
 | FR-02 | I/O server phục vụ nhiều client | Client chậm hoặc im lặng không chặn nhận kết nối, event và deadline của client khác |
 | FR-03 | Đăng ký và quản lý tài khoản | Username duy nhất, kiểm tra đầu vào, lưu bền vững; DB không có mật khẩu rõ |
 | FR-04 | Đăng nhập và quản lý phiên | Đúng mật khẩu mới đăng nhập; một phiên online/tài khoản; logout/đóng kết nối giải phóng phiên |
 | FR-05 | Kiểm soát quyền truy cập | Kiểm tra phiên và quan hệ với phòng/bài trên mọi command; lỗi không làm đổi dữ liệu |
 | FR-06 | Luyện tập | Server cấp preset đề/thời gian; nhận đáp án; nộp sớm/hết giờ cho số câu đúng |
 | FR-07 | Tạo phòng thi | Server lưu chủ phòng, số câu, thời lượng; từ chối cấu hình không hợp lệ hoặc không đủ câu hỏi |
-| FR-08 | Xem danh sách phòng | Liệt kê WAITING/RUNNING/FINISHED và thông tin công khai, có phân trang |
+| FR-08 | Xem danh sách phòng | Liệt kê WAITING/RUNNING/FINISHED và thông tin công khai, tối đa 50 phòng mới nhất |
 | FR-09 | Tham gia phòng | Chỉ vào phòng WAITING, còn chỗ, tài khoản rảnh; không ghi thành viên trùng |
 | FR-10 | Bắt đầu bài thi | Chủ phòng chủ động start; chốt danh sách và đề; server gửi đề đến thí sinh đang kết nối |
 | FR-11 | Nộp bài | Nộp trước deadline hoặc tự chấm lúc hết giờ; chỉ chốt kết quả một lần; nộp lặp không thay điểm |
@@ -46,18 +45,18 @@ Người dùng có thể xem metadata công khai của mọi phòng trong danh s
 ### FR-03/04: Tài khoản và phiên
 
 - Username khớp `[a-z0-9_]{3,32}`, phân biệt duy nhất theo đúng chuỗi này.
-- Mật khẩu từ 8 đến 128 byte UTF-8; không trim hoặc tự chuẩn hóa. Không cho byte NUL.
+- Mật khẩu 8-64 ký tự ASCII nhìn thấy được (mã 33-126), không có dấu cách vì giao thức tách tham số theo dấu cách.
 - Đăng ký thành công không tự đăng nhập. Sai username hoặc mật khẩu đều trả `INVALID_CREDENTIALS`.
 - Phiên gắn với kết nối TCP, không dùng token gửi lại mỗi command. Reconnect phải đăng nhập lại.
 - Logout được phép cả khi có hoạt động: bài/phòng vẫn tồn tại, thời gian vẫn chạy; client quay về trạng thái khách.
-- Đứt mạng chưa được phát hiện có thể giữ phiên đến khi hết heartbeat timeout; chưa hỗ trợ cưỡng chế lấy lại phiên từ kết nối khác.
+- Đứt mạng mà TCP chưa báo lỗi có thể giữ phiên đến khi hệ điều hành phát hiện; chưa hỗ trợ cưỡng chế lấy lại phiên từ kết nối khác.
 
 ### FR-06: Luyện tập
 
 1. Người dùng rảnh yêu cầu bắt đầu; server chọn ngẫu nhiên 10 câu không trùng, snapshot đáp án đúng ở server.
 2. Server trả `attempt_id`, câu hỏi công khai, thời gian và deadline; bắt đầu tính giờ tại server khi transaction tạo bài thành công.
 3. Mỗi lần chọn đáp án, client gửi lưu; chỉ đáp án đã được server xác nhận mới bảo đảm được tính khi mất kết nối.
-4. Nộp sớm dùng một bản đầy đủ các đáp án cuối cùng. Hết giờ dùng bản đã lưu.
+4. Nộp sớm hay hết giờ đều chấm bằng các đáp án đã được server lưu.
 5. Server trả số đúng/tổng câu ngay sau khi kết thúc; có thể xem lại qua danh sách bài của mình.
 
 ### FR-07/09/10: Phòng thi
@@ -74,8 +73,8 @@ Người dùng có thể xem metadata công khai của mọi phòng trong danh s
 
 ### FR-11/12: Đáp án, nộp bài và kết quả
 
-- Đáp án là A/B/C/D; gửi `null` để bỏ chọn. Chỉ chấp nhận question thuộc snapshot bài.
-- `ANSWER_SET` lưu từng câu; `ATTEMPT_SUBMIT` chứa bản đầy đủ đáp án cuối, thay toàn bộ bản đã lưu trong cùng transaction chốt bài. Câu không có trong bản cuối được coi là chưa chọn.
+- Đáp án là A/B/C/D; gửi `-` để bỏ chọn. Chỉ chấp nhận question thuộc snapshot bài.
+- `ANSWER` lưu từng câu ngay khi người dùng chọn; `SUBMIT` chốt bài bằng các đáp án đã lưu. Câu chưa có đáp án lưu được coi là chưa chọn.
 - Mốc nhận là lúc server bắt đầu xử lý command hoàn chỉnh và hợp lệ. Chỉ cập nhật khi `now_monotonic < deadline`; bằng deadline là hết giờ. Không dùng thời gian client tự khai.
 - Server kiểm tra deadline trước mỗi command. Payload đến một phần trước deadline nhưng hoàn chỉnh sau deadline vẫn là nộp muộn.
 - Khi hết giờ, server chốt bài ACTIVE bằng đáp án đã lưu với trạng thái EXPIRED; trả thông báo kết quả cho người đang online. Người offline xem lại sau login.
@@ -107,7 +106,7 @@ stateDiagram-v2
 - SUBMITTED và EXPIRED là kết quả đã chấm. ABORTED có `correct_count = null` và lý do; không xem là bài được 0 điểm.
 - Với phòng RUNNING bị ngắt bởi restart, toàn bộ bài của phòng, kể cả đã SUBMITTED nhưng chưa công bố, chuyển ABORTED để không công bố kết quả của một kỳ thi bị gián đoạn. Các phòng FINISHED trước đó không đổi.
 - Mất kết nối/logout không chuyển trạng thái bài/phòng. Phòng WAITING được giữ qua restart; chủ phòng login lại có thể tiếp tục quản lý.
-- Trạng thái kết nối: GUEST → AUTH_PENDING → AUTHENTICATED → GUEST khi logout; kết nối có thể đóng từ mọi trạng thái.
+- Trạng thái kết nối: GUEST → AUTHENTICATED (LOGIN) → GUEST (LOGOUT); kết nối có thể đóng từ mọi trạng thái.
 
 ## 4. Chất lượng và giới hạn v1
 
@@ -117,10 +116,10 @@ Các giá trị dưới đây là mục tiêu do dự án đặt ra, không ph�
 | --- | --- |
 | Kết nối đồng thời | Tối đa 128 kết nối |
 | Phòng chưa kết thúc | Tối đa 32 phòng WAITING/RUNNING |
-| Frame | Payload JSON 1-262144 byte; 4 byte header không tính vào giới hạn |
-| Input/output queue | Giới hạn theo spec kiến trúc, không tăng vô hạn |
-| Deadline | Trong tải nghiệm thu, phát sinh kết thúc trong tối đa 500 ms sau deadline |
-| Độ trễ | p95 command nhỏ dưới 200 ms trên localhost, 32 client đã login; không tính hash login và truyền toàn bộ đề |
+| Dòng lệnh | Client → server tối đa 512 byte, server → client tối đa 4096 byte |
+| Bộ đệm gửi | Tối đa 256 KiB mỗi client, không tăng vô hạn |
+| Deadline | Trong tải nghiệm thu, phát sinh kết thúc trong tối đa 1 giây sau deadline |
+| Độ trễ | p95 command nhỏ dưới 200 ms trên localhost, 32 client đã login; không tính truyền toàn bộ đề |
 | Tính bền vững | Đăng ký, đáp án đã ACK, kết quả đã chốt và phòng đã tạo phải còn sau restart |
 | Bộ nhớ | Không có lỗi truy cập khi chạy bộ kiểm thử với sanitizer; không rò kết nối/buffer qua nhiều vòng demo |
 | Tương thích | Biên dịch/chạy nghiệm thu trên Linux; UTF-8 tiếng Việt trong nội dung câu hỏi |

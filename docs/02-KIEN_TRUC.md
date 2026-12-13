@@ -1,161 +1,127 @@
-# Đặc tả kiến trúc v1
+# Đặc tả kiến trúc v2
 
 ## 1. Thành phần và luồng dữ liệu
 
 ```mermaid
 flowchart LR
-    C[Client CLI C / poll socket + stdin] <-->|TCP / frame JSON| N[Server / poll nonblocking]
-    N --> P[Framing + validate + router]
-    P --> A[Auth / session / quyền]
-    P --> R[Room / attempt / grading]
-    N --> T[Timer monotonic]
-    T --> R
-    A <-->|job + completion pipe| W[2 worker hash mật khẩu]
-    A --> D[(SQLite)]
-    R --> D
-    P --> L[Log JSON Lines]
+    C[Client CLI / poll stdin + socket] <-->|TCP / text theo dòng| N[Server / một luồng poll]
+    N --> H[commands.c / tách lệnh + kiểm tra quyền]
+    H --> A[auth.c / băm mật khẩu]
+    H --> D[(SQLite / db.c)]
+    N --> T[Kiểm tra hết giờ mỗi vòng poll]
+    T --> D
+    H --> L[log.c / file log văn bản]
 ```
 
-Một luồng chính sở hữu socket, session, room, attempt, deadline và kết nối SQLite. Worker chỉ nhận input cần hash/verify và trả kết quả; không sửa state thi, không truy cập socket/DB. Không dùng mô hình mỗi client một luồng cho bản v1.
+Server chạy **một luồng duy nhất**. Luồng này sở hữu mọi socket, phiên đăng nhập, trạng thái phòng/bài và kết nối SQLite, nên không cần mutex: hai lệnh không bao giờ chạy song song, ví dụ hai người cùng JOIN chỗ cuối cùng thì người được xử lý trước thắng.
 
-`poll()` là API chờ độ sẵn sàng I/O; socket nonblocking bảo đảm thao tác sau khi sẵn sàng không chặn vòng lặp. Nonblocking và cơ chế asynchronous I/O hoàn chỉnh là hai khái niệm khác nhau.
+`poll()` cho biết socket nào sẵn sàng; mọi socket đặt nonblocking để `recv`/`send`/`accept` không bao giờ làm cả server đứng chờ một client.
 
-## 2. Cấu trúc mã nguồn dự kiến
+## 2. Cấu trúc mã nguồn
 
 ```text
 quiz-online/
   Makefile
-  include/quiz/           # hằng số, kiểu chung, giao diện module
+  include/quiz/
+    common.h             # hằng số chung, line_buffer, hàm mạng nhỏ
+    server.h             # client_t, server_t, reply/send_event
+    commands.h  auth.h  db.h  log.h
   src/common/
-    frame.c              # encode header, parser tăng dần, queue gửi
-    protocol.c           # envelope JSON, validate kiểu/range
-    time_util.c          # clock interface cho production và test
+    common.c             # set_nonblocking, now_ms, line_buffer_append/take_line
   src/server/
-    main.c               # config, startup/recovery, shutdown
-    event_loop.c         # poll, accept, read/write, fairness, timer
-    connection.c         # vòng đời connection và buffer
-    router.c             # op -> handler, session/quyền
-    auth.c               # register/login/logout, session map
-    auth_workers.c       # job queue, pthread, completion pipe
-    room.c               # create/list/join/leave/start
-    attempt.c            # practice, answer, submit, deadline
-    grading.c            # tính correct_count từ snapshot
-    repository.c         # prepared statements, transaction SQLite
-    question_bank.c      # validate/import seed, chọn đề
-    audit_log.c          # log có cấu trúc và loại bỏ bí mật
+    main.c               # đọc tham số, mở log + DB, tạo listener, gọi server_run
+    server.c             # vòng poll: accept, recv, send, đóng kết nối, timer
+    commands.c           # handle_command: tách token, gọi handle_<lệnh>
+    auth.c               # kiểm tra username/password, PBKDF2 có salt
+    db.c                 # mở SQLite, tạo bảng, các câu truy vấn
+    log.c                # log_write: một dòng văn bản cho mỗi sự kiện
   src/client/
-    main.c
-    cli.c                # command, prompt, thông báo, termios
-    client_state.c       # pending request, hoạt động, đáp án, countdown
-    transport.c          # poll stdin/socket, frame, heartbeat
-  migrations/001_init.sql
-  data/questions.sample.json
-  tests/unit/            # C: frame, validate, grading, deadline
-  tests/integration/     # Python stdlib: client giao thức và nhiều kết nối
-  scripts/               # reset dữ liệu demo trong thư mục tạm, chạy demo
+    client.c             # poll stdin + socket, gửi dòng lệnh, in response/event
+  data/questions.sample.txt
+  tests/unit/            # C: line_buffer, auth, db
+  tests/integration/     # Python stdlib: client TCP, nhiều kết nối
   docs/
 ```
 
-Đây là cấu trúc mục tiêu đến M6. M0 có mã framing, giao thức, đồng hồ, server và CLI cơ bản, migration và kiểm thử. M1 bổ sung `auth.c` và `auth_workers.c`; vòng lặp server điều phối phiên và kiểm tra đăng nhập. CLI hiện nằm trong `src/client/main.c`.
+Các mốc sau thêm handler vào `commands.c` và truy vấn vào `db.c`. Khi một file vượt khoảng 600 dòng, tách theo chức năng, ví dụ `room.c`, `attempt.c`.
 
 ## 3. Vòng lặp server
 
-### Startup
+### Khởi động
 
-1. Đọc tham số, kiểm tra giới hạn/cổng và đường dẫn ghi được.
-2. Mở log, mở SQLite, migrate và thực hiện recovery trong transaction.
-3. Validate ngân hàng câu hỏi; nạp seed chỉ khi được yêu cầu, không chèn trùng mỗi lần chạy.
-4. Khởi tạo hai worker auth và completion pipe nonblocking.
-5. Tạo socket, `SO_REUSEADDR`, `bind`, `listen`; đặt listener và mọi socket sau `accept` sang nonblocking bằng `fcntl(F_GETFL)` rồi `F_SETFL` với `flags | O_NONBLOCK`.
-6. Bắt đầu nhận kết nối sau khi toàn bộ bước khởi tạo thành công.
+1. Đọc `--host`, `--port`, `--db`, `--log`.
+2. Mở file log, mở SQLite, tạo bảng nếu chưa có và chạy bước khôi phục sau restart (M5).
+3. `signal(SIGPIPE, SIG_IGN)` để `send` vào socket đã đóng trả lỗi thay vì giết server. SIGINT/SIGTERM chỉ đặt cờ `stopping`.
+4. `socket`, `SO_REUSEADDR`, `bind`, `listen`, đặt listener nonblocking.
 
 ### Mỗi vòng lặp
 
-1. Lấy `CLOCK_MONOTONIC`, xử lý deadline đã đến và các connection cần đóng.
-2. Nếu parser còn frame hoàn chỉnh chưa dispatch do giới hạn fairness, lên lịch xử lý tiếp và dùng `poll` timeout 0; không để frame nằm chờ một lần `recv` khác.
-3. Tính timeout bằng `min(thời gian đến timer gần nhất, 100 ms)`, làm tròn phù hợp; không chờ vô hạn khi có bài đang thi.
-4. Đăng ký listener/completion pipe với POLLIN; client với POLLIN và chỉ thêm POLLOUT khi còn dữ liệu gửi.
-5. `poll`; nếu `EINTR`, quay lại tính timer, không coi là lỗi hỏng server.
-6. Đọc completion auth, accept và xử lý các client theo vòng xoay để tránh thiên vị một fd cố định.
-7. Trước mỗi command hoàn chỉnh, đọc lại thời gian và chốt deadline liên quan nếu đã tới; sau đó mới kiểm tra trạng thái và thực hiện command.
-8. Ghi các queue gửi có POLLOUT; giải phóng tài nguyên đã đánh dấu đóng. Tiếp tục kiểm tra timer trong các batch dài.
+```text
+while (!stopping):
+    fds[0] = listener (POLLIN)
+    fds[i] = client i (POLLIN, thêm POLLOUT nếu out_len > 0)
+    poll(fds, n, 1000 ms)              # tối đa 1 giây để kiểm tra hết giờ
+    listener có POLLIN   → accept_clients()
+    client có POLLIN     → read_client(): recv vào in[], lấy từng dòng → handle_command()
+    client có POLLOUT    → write_client(): send phần còn lại của out[]
+    client lỗi/EOF/QUIT  → close_client(): giải phóng phiên, đóng fd
+    check_deadlines(now) → tự chốt bài/phòng hết giờ, gửi EVENT (M2/M4)
+```
 
-Giới hạn mỗi lượt cho một client: tối đa 64 KiB byte đọc/ghi và 4 command dispatch. Một frame lớn có thể được ghép qua nhiều lượt; dữ liệu đã đủ vẫn được dispatch ở lượt sau dù socket không còn POLLIN. Không dùng `sleep()` để đợi hết giờ, không gửi broadcast bằng vòng lặp chờ mỗi client gửi xong.
+- `poll` trả `EINTR` (do Ctrl+C) thì quay lại đầu vòng để kiểm tra `stopping`.
+- `accept` lặp tới khi gặp `EAGAIN`. Nếu đã đủ 128 client, gửi `503 BUSY LIMIT_EXCEEDED` rồi đóng kết nối mới.
+- Lỗi của một client chỉ đóng client đó. Lỗi của listener thì dừng server.
 
-## 4. Bộ đệm và lỗi truyền nhận
+## 4. Bộ đệm của mỗi client
 
-Mỗi `connection` có `connection_id` tăng dần trong vòng đời server, fd, địa chỉ, trạng thái auth, input parser, output queue + offset, mốc hoạt động và số thứ tự event. Không dùng fd làm danh tính lâu dài vì hệ điều hành có thể tái sử dụng fd.
+```c
+typedef struct {
+    int fd;                              // -1: ô trống
+    char peer[32];                       // "ip:port" để ghi log
+    line_buffer in;                      // dữ liệu nhận chưa đủ dòng
+    char *out; size_t out_len;           // dữ liệu chờ gửi (cấp phát 256 KiB)
+    int user_id;                         // 0: khách
+    char username[33];
+    int closing;                         // 1: gửi nốt out rồi đóng (sau QUIT)
+} client_t;
+```
 
-### Nhận
+### Nhận (xử lý truyền dòng)
 
-- Parser có hai pha: đọc đủ header 4 byte, rồi đọc đủ N byte JSON. N ngoài 1-262144 thì đóng kết nối; không cấp phát theo N chưa được kiểm tra.
-- Input giữ tối đa một frame đang ghép cộng một read chunk 16 KiB, xử lý/tiêu thụ từng phần để không vượt giới hạn `4 + 262144 + 16384` byte.
-- Nếu read chunk chứa nhiều frame, giữ phần dư và lần lượt dispatch theo budget; dừng đọc khi input không còn chỗ.
-- `recv > 0`: thêm đúng số byte thực nhận, không dùng `strlen()` trên dữ liệu socket. `recv == 0`: phía kia đã đóng, không thực thi frame dở.
-- `EINTR`: thử lại trong budget. `EAGAIN/EWOULDBLOCK`: đợi lượt POLLIN tiếp theo. Lỗi khác: ghi log và đóng đúng connection.
-- Timeout frame dở: 10 giây từ khi nhận byte đầu của frame, không gia hạn bằng việc gửi từng byte rất chậm.
+- `recv` vào phần trống của `in`. `recv == 0` là client đóng, `recv < 0` với `EAGAIN` thì chờ vòng sau, lỗi khác thì đóng client.
+- Sau mỗi lần nhận, `take_line` lấy lần lượt các dòng đã có `\n`, bỏ `\r` cuối, rồi gọi `handle_command`. Phần dòng chưa xong được dời về đầu bộ đệm.
+- Bộ đệm đầy 512 byte mà vẫn chưa có `\n` thì trả `400 BAD_REQUEST LINE_TOO_LONG` và đóng client.
+- Không dùng `strlen` trên dữ liệu vừa nhận vì dữ liệu socket không có `\0`; luôn dùng số byte `recv` trả về.
 
 ### Gửi
 
-- Encode frame rồi thêm vào queue; trạng thái nghiệp vụ không phụ thuộc vào việc socket đã gửi hết hay chưa.
-- `send > 0`: tăng offset đúng số byte. Giữ phần chưa gửi qua các vòng `poll`.
-- `EAGAIN/EWOULDBLOCK`: giữ queue, chờ POLLOUT. `EINTR`: thử lại trong budget. Lỗi khác/không tiến triển: đóng connection; dùng `MSG_NOSIGNAL` trên Linux để tránh SIGPIPE làm chết server.
-- Output queue tối đa 1 MiB/client. Vượt giới hạn thì ghi `SLOW_CONSUMER`, đóng client đó; bài và kết quả vẫn giữ trên server.
-- Broadcast: tạo thông điệp từng người theo quyền, chỉ enqueue. Không đẩy đáp án đúng hoặc điểm chưa được công bố vào payload chung.
-- POLLERR/POLLNVAL: đóng an toàn; với POLLHUP có dữ liệu đọc còn lại, xử lý các frame hoàn chỉnh trong budget rồi đóng, không chờ gửi vô hạn. Client phải dựa vào trạng thái server sau reconnect nếu không nhận được ACK.
+- `reply()` và `send_event()` chỉ nối chuỗi vào `out` rồi quay về, không gọi `send` trực tiếp. Nhờ vậy handler không bao giờ bị chặn bởi một client đọc chậm.
+- Khi `poll` báo POLLOUT, `write_client` gọi `send` với phần còn lại; `send` gửi được bao nhiêu thì dời phần còn lại về đầu `out`. `EAGAIN` thì chờ POLLOUT lần sau.
+- Nếu thêm dữ liệu làm `out` vượt 256 KiB (client không chịu đọc), ghi log `SLOW_CLIENT` và đóng client đó; dữ liệu bài thi vẫn còn trong DB.
 
-## 5. Timer và tính nhất quán
+## 5. Thời gian và hết giờ
 
-- Khi bắt đầu, giữ `started_mono_ms`, `deadline_mono_ms = started_mono_ms + duration_ms` trong RAM; `started_at_ms`, `ends_at_ms` UTC trong DB để hiển thị/lịch sử.
-- Chốt mốc bắt đầu ở cuối transaction start, ngay trước commit; nếu commit thất bại thì rollback và không mở bài. Sau commit, mốc monotonic đã chốt là căn cứ runtime; độ trễ gửi event không đổi deadline.
-- `remaining_ms` luôn tính từ monotonic. Client hiển thị countdown từ `remaining_ms` tại lúc nhận; có thể đồng bộ lại bằng ATTEMPT_GET/PING, không quyết định quyền nộp dựa vào đồng hồ client.
-- Với phòng, timer hết giờ finalize tất cả bài còn ACTIVE và đặt phòng FINISHED trong một transaction. Bài đã SUBMITTED giữ nguyên; công bố mọi kết quả sau commit.
-- Command xử lý nối tiếp trên một luồng và transaction, do đó JOIN/START hay SUBMIT/deadline có thứ tự rõ ràng. Kiểm tra deadline tại handler vẫn bắt buộc, không chỉ dựa vào timer tick.
-- Lấy thời gian qua interface có thể inject fake clock để test biên deadline chính xác.
+- `now_ms()` đọc `CLOCK_MONOTONIC` để tính deadline; thời điểm hiển thị/lưu DB dùng `CLOCK_REALTIME`.
+- Hàm nghiệp vụ liên quan deadline nhận `now` qua tham số thay vì tự đọc đồng hồ, nên unit test truyền thời gian giả để kiểm tra đúng biên `deadline - 1`, `deadline`, `deadline + 1`.
+- `poll` timeout tối đa 1 giây và `check_deadlines` chạy sau mỗi vòng, nên bài/phòng được chốt trong khoảng 1 giây sau deadline mà không cần client gửi gì. Handler `ANSWER`/`SUBMIT` vẫn tự so `now` với deadline, không chỉ dựa vào timer.
 
-## 6. Auth worker và các tác vụ có thể chặn
+## 6. Mật khẩu và SQLite
 
-- Hai worker, hàng đợi tối đa 32 job; đầy trả `SERVER_BUSY`. Mỗi connection tối đa một job auth đang chạy; command khác ngoài PING/QUIT trong AUTH_PENDING trả `AUTH_PENDING`.
-- Main thread đọc record cần verify, worker tính hash và trả kết quả kèm `connection_id` và `request_id` của job. Pipe đánh thức main; completion queue có khóa chứa dữ liệu. Tổng số job đang chờ, đang tính và chờ nhận kết quả tối đa 34.
-- Main kiểm tra connection còn tồn tại và đúng thế hệ, username còn hợp lệ/không bị chiếm phiên trước khi commit. Hai đăng ký đồng thời cùng username: UNIQUE của DB quyết định, một bên nhận `USERNAME_TAKEN`.
-- Không gọi mạng, SQLite hoặc phát event từ worker. Xóa buffer mật khẩu sau khi dùng; không log job payload.
-- SQLite transaction nhỏ, prepared statement; đặt busy timeout tối đa 20 ms và trả `STORAGE_BUSY`, không retry vô hạn trong event loop. DB hỏng/đĩa đầy trả `STORAGE_ERROR`, không ACK thành công.
-- `fsync`, commit SQLite và ghi log vào đĩa vẫn có thể gây trễ. M6 phải đo độ trễ khi chấm cả phòng; nếu vượt mục tiêu, tối ưu transaction hoặc bổ sung storage worker có thiết kế ordering rõ ràng trước nghiệm thu.
+- Băm mật khẩu bằng PBKDF2-HMAC-SHA256 của OpenSSL, salt 16 byte, 10000 vòng, chạy ngay trong luồng chính. Một lần băm mất vài mili giây nên không cần thread riêng.
+- SQLite dùng prepared statement và bind tham số; `busy_timeout` 1000 ms. Lỗi DB trả `500 SERVER_ERROR STORAGE_ERROR`, không báo thành công giả.
+- Thao tác sửa nhiều bảng (START, SUBMIT, hết giờ phòng) nằm trong `BEGIN ... COMMIT`; lỗi thì `ROLLBACK`.
 
 ## 7. Client CLI
 
-Giao diện dự kiến:
-
 ```text
 quiz_client <host> <port>
-register <username>           # hỏi mật khẩu, không echo trên TTY
-login <username>              # hỏi mật khẩu
-logout
-rooms [offset]
-room-create <count> <seconds>
-room-join <room_id>
-room-info <room_id>
-room-leave <room_id>
-room-start <room_id>
-practice
-attempts [offset]
-attempt <attempt_id>
-answer <question_id> <A|B|C|D|->
-submit                       # xác nhận bằng giao diện CLI trước khi gửi bản cuối
-result <attempt_id>
-room-results <room_id> [offset]
-help
-quit
 ```
 
-- `poll()` theo dõi socket và stdin; đọc input theo dòng bằng buffer, không giữ vòng lặp trong `scanf()` hoặc menu chờ câu trả lời.
-- Chỉ một request đang chờ response tại một thời điểm; event vẫn được xử lý trong lúc chờ. Sau login, hiển thị hoạt động đang có và cho phép lấy lại bài bằng ATTEMPT_GET.
-- Event đề thi/kết quả phải hiển thị ngay và vẽ lại prompt; event luôn chứa ID tài nguyên để không nhầm bài khi hiển thị.
-- Client giữ đáp án nháp và trạng thái đã ACK. Khi submit, gửi toàn bộ bản cuối; không tự xóa bài khi timeout request vì server có thể đã commit.
-- Mất kết nối: hiển thị rõ, giữ nháp trong RAM, cho reconnect/login; đồng bộ đáp án server trước khi người dùng quyết định gửi lại phần còn thiếu. Không tự nộp dựa vào countdown cục bộ.
-- PING định kỳ 30 giây nếu không có request khác. Server đóng khách không hoạt động 60 giây, phiên đã login không hoạt động 120 giây; mọi frame hợp lệ làm mới mốc hoạt động, frame dở không làm mới.
-- Khi stdout/stdin không phải TTY, hỗ trợ chế độ dòng đơn giản cho demo tự động; không bắt buộc dùng ncurses/readline.
+- Client là "bộ chuyển dòng": người dùng gõ đúng lệnh giao thức (ví dụ `login alice 12345678`, `room_join 12`), client đổi từ đầu sang chữ hoa, thêm `\n` rồi gửi. Lệnh `help` in danh sách lệnh, không gửi lên server.
+- `poll` theo dõi cả stdin và socket: event `EXAM_STARTED` hay `RESULT` hiện ngay cả khi người dùng chưa gõ gì.
+- Dòng nhận từ server được gom bằng cùng `line_buffer` với server, rồi in ra. Dòng `Q` được in thành câu hỏi có các lựa chọn A-D cho dễ đọc.
+- Hết stdin (EOF, ví dụ khi chạy bằng pipe) thì gửi `QUIT`. Server đóng kết nối thì báo "Server closed connection" và thoát.
 
-## 8. Shutdown
+## 8. Dừng server
 
-SIGINT/SIGTERM chỉ đặt cờ yêu cầu dừng. Main ngừng accept, đóng session, giải phóng queue/worker/SQLite/log. Bài đang chạy được recovery ABORTED ở lần startup sau theo [spec dữ liệu](04-DU_LIEU.md); chưa hứa hẹn tiếp tục kỳ thi sau khi tiến trình dừng. Kết quả đã hoàn tất phải được commit trước khi báo thành công.
+SIGINT/SIGTERM đặt cờ `stopping`; vòng lặp thoát, đóng mọi client, đóng SQLite và file log. Bài đang thi được xử lý ở lần khởi động sau theo [spec dữ liệu](04-DU_LIEU.md).

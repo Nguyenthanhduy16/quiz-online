@@ -1,4 +1,4 @@
-# Đặc tả dữ liệu và tính bền vững v1
+# Đặc tả dữ liệu và tính bền vững v2
 
 ## 1. Nguyên tắc
 
@@ -6,8 +6,8 @@
 - Bật foreign keys trên connection; dùng prepared statement và bind tham số, không ghép SQL từ input.
 - DB chỉ do server truy cập; client không đọc trực tiếp DB hoặc file ngân hàng câu hỏi.
 - Commit trước khi ACK thành công/phát event. ACK đáp án chỉ có nghĩa bền vững sau khi transaction thành công.
-- Cấu hình SQLite mục tiêu: WAL, `synchronous=FULL`, busy timeout 20 ms. Kiểm tra giá trị PRAGMA thực tế khi startup, không âm thầm hạ mức bền vững nếu lỗi.
-- Migration có version, thực hiện khi chưa nhận client. Không tự xóa DB khi schema cũ hoặc mở DB lỗi.
+- Cấu hình SQLite: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout` 1000 ms.
+- Khi khởi động, `db.c` chạy `CREATE TABLE IF NOT EXISTS` cho mọi bảng trước khi nhận client. Không tự xóa DB khi mở lỗi.
 
 ## 2. Mô hình quan hệ
 
@@ -27,7 +27,7 @@ Ngân hàng QUESTIONS là nguồn để tạo snapshot. Snapshot giữ `source_q
 
 ## 3. Từ điển dữ liệu
 
-Tên cột dưới đây là baseline để viết migration M0/M1. `INTEGER` dùng signed 64-bit; ID phát ra giao thức nằm trong miền JSON an toàn. Timestamp là UTC millisecond. Các cột không ghi nullable mặc định NOT NULL.
+Tên cột dưới đây là baseline của schema trong `db.c`. `INTEGER` dùng signed 64-bit. Timestamp là UTC millisecond. Các cột không ghi nullable mặc định NOT NULL.
 
 ### users
 
@@ -52,7 +52,7 @@ Tên cột dưới đây là baseline để viết migration M0/M1. `INTEGER` d�
 | active | INTEGER CHECK IN (0,1) |
 | updated_at_ms | INTEGER |
 
-Validation thêm: biểu diễn JSON công khai của một Question, kể cả escape, tối đa 4096 byte. Với tối đa 50 câu, tổng phần câu hỏi dưới khoảng 200 KiB; serializer vẫn kiểm tra toàn frame không vượt 262144 byte trước commit start. Nếu vượt thì rollback và trả INTERNAL_ERROR, ghi log lỗi cấu hình; không đưa một phần thí sinh vào RUNNING.
+Validation thêm: nội dung và lựa chọn không chứa `|`, `\r`, `\n` vì dòng `Q` của giao thức dùng các ký tự này làm phân cách. Với giới hạn trên, một dòng `Q` luôn dưới 4096 byte; 50 câu dưới 110 KiB, vừa bộ đệm gửi 256 KiB.
 
 ### rooms
 
@@ -127,7 +127,7 @@ PRIMARY KEY `(attempt_id, question_id)`; UNIQUE `(attempt_id, ordinal)`. Bài RO
 | choice | TEXT CHECK IN ('A','B','C','D') |
 | saved_at_ms | INTEGER |
 
-PRIMARY KEY `(attempt_id, question_id)`. Không có dòng nghĩa là chưa chọn; ANSWER_SET choice null xóa dòng. Không lưu một cột điểm do client gửi.
+PRIMARY KEY `(attempt_id, question_id)`. Không có dòng nghĩa là chưa chọn; `ANSWER ... -` xóa dòng. Không lưu một cột điểm do client gửi.
 
 ## 4. Bất biến ở tầng dịch vụ
 
@@ -136,7 +136,7 @@ Các điều kiện sau phải kiểm tra bên trong transaction, không chỉ k
 1. Mỗi tài khoản tối đa một hoạt động chưa kết thúc: owned room WAITING/RUNNING, membership trong room WAITING/RUNNING hoặc practice ACTIVE.
 2. JOIN và LEAVE chỉ áp dụng khi WAITING; số thí sinh không vượt capacity; chủ phòng không là thí sinh trong phòng đó.
 3. ROOM_START chỉ từ WAITING, ít nhất một member; mọi attempt có cùng đề/start/end; không tạo hai lần.
-4. ANSWER_SET/SUBMIT chỉ tác động bài của user hiện tại trước deadline.
+4. ANSWER/SUBMIT chỉ tác động bài của user hiện tại trước deadline.
 5. Chỉ chuyển ACTIVE sang terminal một lần, trừ bước recovery chuyển bài của phòng bị gián đoạn sang ABORTED theo quy tắc riêng.
 6. Không phát sinh kết quả công khai cho phòng RUNNING; dù DB đã có correct_count của người nộp sớm, serializer/API vẫn phải che đi.
 7. Mỗi bài có đúng question_count snapshot, ordinal liên tục và không lộ correct_choice ra client.
@@ -151,42 +151,29 @@ SQLite CHECK/UNIQUE/FK giữ các ràng buộc cục bộ; điều kiện liên 
 | ROOM_CREATE/JOIN/LEAVE | Recheck hoạt động/trạng thái/capacity, thay đổi dữ liệu | ACK, cập nhật cache, event |
 | ROOM_START | Recheck quyền/WAITING/ngân hàng; chọn đề; tạo room_questions, attempts và attempt_questions cho mọi member; cập nhật RUNNING và thời điểm chung | Thêm timer monotonic, ACK host, gửi đề từng thí sinh |
 | PRACTICE_START | Recheck rảnh, chọn và snapshot đề, insert ACTIVE với deadline | Thêm timer, trả đề |
-| ANSWER_SET | Recheck ACTIVE/quyền/deadline, upsert hoặc delete answer | ACK saved; không chấm/công bố |
-| ATTEMPT_SUBMIT | Recheck quyền/deadline/status; thay full answers; tính điểm từ snapshot; chuyển SUBMITTED | Receipt, chỉ kèm điểm khi được công bố |
+| ANSWER | Recheck ACTIVE/quyền/deadline, upsert hoặc delete answer | `200 OK SAVED`; không chấm/công bố |
+| SUBMIT | Recheck quyền/deadline/status; tính điểm từ answers đã lưu và snapshot; chuyển SUBMITTED | Dòng FINAL, chỉ kèm điểm khi được công bố |
 | Hết giờ luyện tập | Chấm answers đã lưu; chuyển EXPIRED | Receipt và result event |
 | Hết giờ phòng | Chấm các bài ACTIVE sang EXPIRED, giữ SUBMITTED, đặt FINISHED/DEADLINE | Event công bố cho toàn bộ phòng |
 | Recovery startup | Các thay đổi ở mục 8 | Nạp lại state chờ/lịch sử, bắt đầu listen |
 
 Cache RAM chỉ cập nhật sau commit; rollback không được để room/attempt ở trạng thái mới trong RAM. Khi lỗi transaction, giữ state cũ và báo lỗi; với finalize deadline phải lên lịch retry có giới hạn, không công bố điểm chưa commit. Trong thời gian retry, handler vẫn từ chối mọi đáp án muộn dựa trên deadline.
 
-Nếu server commit xong nhưng mất kết nối trước ACK, dữ liệu vẫn có hiệu lực. Client truy vấn trạng thái rồi retry command theo ngữ nghĩa từng op. Chỉ ATTEMPT_SUBMIT có bảo đảm receipt lặp lại ở cấp nghiệp vụ; không dùng request ID như khóa idempotency lưu toàn hệ thống.
+Nếu server commit xong nhưng mất kết nối trước ACK, dữ liệu vẫn có hiệu lực. Client truy vấn trạng thái rồi retry command theo ngữ nghĩa từng op. Chỉ SUBMIT có bảo đảm trả lại cùng kết quả khi gửi lặp.
 
 ## 6. Ngân hàng câu hỏi
 
-File seed chỉ ở server, dạng:
+File seed chỉ ở server, dạng văn bản UTF-8, mỗi câu một dòng gồm 7 trường cách nhau bởi `|`:
 
-```json
-{
-  "schema_version": 1,
-  "questions": [
-    {
-      "id": 1,
-      "text": "TCP là giao thức hướng dòng hay hướng thông điệp?",
-      "options": {
-        "A": "Hướng dòng byte",
-        "B": "Hướng thông điệp",
-        "C": "Chỉ truyền được văn bản",
-        "D": "Không cần kết nối"
-      },
-      "correct_choice": "A",
-      "active": true
-    }
-  ]
-}
+```text
+# id|nội dung|A|B|C|D|đáp án đúng
+1|TCP là giao thức hướng dòng hay hướng thông điệp?|Hướng dòng byte|Hướng thông điệp|Chỉ truyền được văn bản|Không cần kết nối|A
 ```
 
-- Đây chỉ là minh họa schema; fixture chính thức cần ít nhất 50 câu để demo cấu hình phòng tối đa và 10 câu cho luyện tập mặc định.
-- Import validate toàn bộ file trước transaction; ID trùng, thiếu lựa chọn, sai đáp án, sai UTF-8/kích thước thì từ chối cả batch, báo vị trí lỗi.
+Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. Tên file mẫu: `data/questions.sample.txt`.
+
+- Đây chỉ là minh họa định dạng; fixture chính thức cần ít nhất 50 câu để demo cấu hình phòng tối đa và 10 câu cho luyện tập mặc định.
+- Import validate toàn bộ file trước transaction; ID trùng, thiếu trường, sai đáp án, sai UTF-8/kích thước thì từ chối cả batch, báo vị trí lỗi.
 - Seed lần đầu bằng thao tác explicit; không upsert đè câu hỏi lịch sử mỗi startup. Sửa ngân hàng không sửa snapshot.
 - Chọn không hoàn lại bằng nguồn ngẫu nhiên phía server; test có thể inject bộ chọn xác định. Không nhận seed hoặc correct_choice từ client.
 
@@ -194,27 +181,27 @@ File seed chỉ ở server, dạng:
 
 ### Mật khẩu
 
-- Dùng OpenSSL libcrypto: PBKDF2-HMAC-SHA256, salt 16 byte lấy từ nguồn ngẫu nhiên crypto, derived key 32 byte.
-- Tham số khởi điểm của dự án: 600000 iterations. Đây là quyết định v1 cần benchmark ở M1, không phải con số trích từ lecture notes. Lưu số iterations theo tài khoản để có thể điều chỉnh sau này.
-- So sánh hash bằng hàm constant-time từ thư viện. Không dùng MD5/SHA đơn lẻ hoặc hash tự viết.
-- Tính toán trong worker; kiểm tra lỗi RNG/hash, không tạo tài khoản nếu thất bại. Lỗi đăng nhập không phân biệt tài khoản không tồn tại; có thể verify với dummy record để giảm khác biệt đường xử lý.
-- Không ghi mật khẩu/hash/salt vào log, không gửi lại chúng trong response. File DB có quyền truy cập chỉ cho tài khoản chạy server theo môi trường demo.
+- Dùng OpenSSL libcrypto: PBKDF2-HMAC-SHA256, salt 16 byte lấy từ `RAND_bytes`, kết quả 32 byte.
+- 10000 vòng, chạy ngay trong luồng chính (vài mili giây mỗi lần). Lưu số vòng theo tài khoản để có thể tăng sau này.
+- So sánh hash bằng `CRYPTO_memcmp`. Lỗi RNG/hash thì không tạo tài khoản.
+- Không ghi mật khẩu/hash/salt vào log, không gửi lại chúng trong response.
 
-Main thread lưu `user_id` trên kết nối đã đăng nhập và tra phiên theo `user_id` trong tối đa 128 kết nối. Gán sau khi verify thành công và kiểm tra tài khoản còn trống phiên. Logout xóa `user_id`; đóng kết nối giải phóng cả phiên. Khi nhận kết quả worker, server kiểm tra cả `connection_id` và `request_id` của job trước khi ghi tài khoản hoặc gán phiên.
+Phiên đăng nhập là trường `user_id` trong `client_t` của kết nối. LOGIN kiểm tra không có client nào khác đang giữ cùng `user_id` rồi mới gán; LOGOUT đặt lại 0; đóng kết nối giải phóng phiên.
 
 ### Log
 
-JSON Lines, UTF-8, mỗi dòng là một object được serialize bằng thư viện để không bị chèn newline giả. Tên dự kiến `logs/server.jsonl`, cấu hình được.
+File văn bản UTF-8, mặc định `runtime/server.log`, cấu hình bằng `--log`. Mỗi sự kiện một dòng:
 
-```json
-{"time_ms":1794618000000,"level":"INFO","event":"ATTEMPT_SUBMITTED","connection_id":18,"request_id":9,"user_id":4,"room_id":12,"attempt_id":41,"outcome":"SUCCESS"}
+```text
+<time_ms> <LEVEL> <EVENT> key=value ...
+1794618000000 INFO LOGIN conn=18 peer=127.0.0.1:50122 user=4 result=OK
+1794618000500 WARN LOGIN conn=19 peer=127.0.0.1:50130 result=INVALID_CREDENTIALS
 ```
 
-Trường bắt buộc: time_ms, level, event, outcome. Trường theo ngữ cảnh: connection_id, request_id, user_id, room_id, attempt_id, peer, error_code, duration_ms. Không dump toàn request hoặc đáp án người dùng.
-
-Sự kiện cần log: SERVER_STARTED/STOPPED, CONNECT/DISCONNECT, REGISTER/LOGIN/LOGOUT (thành công và thất bại), PERMISSION_DENIED, ROOM_CREATED/JOINED/LEFT/STARTED/FINISHED, PRACTICE_STARTED, ATTEMPT_SUBMITTED/EXPIRED/ABORTED, PROTOCOL_ERROR, SLOW_CONSUMER, STORAGE_ERROR, AUTH_QUEUE_FULL. ANSWER_SET có thể chỉ log metadata hoặc đếm, không ghi nội dung.
-
-Startup không mở được log thì dừng với thông báo rõ. Log ghi lỗi trong lúc đang thi: báo stderr, đánh dấu `log_degraded`, thử mở lại có backoff; không làm chết server hoặc sửa điểm. Phải ghi nhận hạn chế log trong báo cáo nếu không khắc phục được. Log phục vụ theo dõi, DB mới là nguồn kết quả.
+- `LEVEL` là INFO khi thành công, WARN khi lỗi.
+- Giá trị chỉ là số, mã lý do hoặc username đã qua kiểm tra `[a-z0-9_]`, nên không có dấu cách hay xuống dòng lạ chèn vào log. Không ghi nguyên dòng lệnh người dùng gửi.
+- Sự kiện cần log: SERVER_STARTED/STOPPED, CONNECT/DISCONNECT, REGISTER/LOGIN/LOGOUT (thành công và thất bại), PERMISSION_DENIED, ROOM_CREATED/JOINED/LEFT/STARTED/FINISHED, PRACTICE_STARTED, ATTEMPT_SUBMITTED/EXPIRED/ABORTED, BAD_LINE, SLOW_CLIENT, STORAGE_ERROR.
+- Không mở được log lúc khởi động thì dừng. Ghi log lỗi trong lúc chạy thì báo stderr và tiếp tục phục vụ; DB mới là nguồn kết quả.
 
 ## 8. Khởi động lại và mất kết nối
 

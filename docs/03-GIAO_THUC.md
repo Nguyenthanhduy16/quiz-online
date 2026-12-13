@@ -1,183 +1,190 @@
-# Đặc tả giao thức Quiz Protocol v1
+# Đặc tả giao thức Quiz Protocol v2 (text theo dòng)
 
-## 1. Transport và framing
+## 1. Transport và định dạng dòng
 
-- TCP, IPv4, port mặc định dự kiến 5500, có thể cấu hình bằng tham số.
-- Một frame = `uint32_t payload_length` (4 byte big-endian/network byte order) + đúng N byte JSON UTF-8, không có ký tự NUL kết thúc hoặc newline bắt buộc.
-- N trong 1-262144, tính theo **byte UTF-8**, không theo số ký tự. Phía gửi dùng `htonl`, phía nhận dùng `ntohl`; không gửi thẳng C struct do khác padding/endianness.
-- Ví dụ framing: JSON `{"v":1}` có 7 byte, header hex `00 00 00 07`. Đây chỉ là ví dụ byte, không phải request hợp lệ.
-- JSON top-level phải là object. Từ chối duplicate object key, NUL trong chuỗi, UTF-8 lỗi, nesting sâu hơn 16; không ép chuỗi thành số hoặc float thành integer.
-- Unknown field ở envelope hoặc payload bị từ chối bằng `INVALID_ARGUMENT`, giúp phát hiện lỗi đánh máy. Mỗi op có whitelist trường theo tài liệu này.
+- TCP, IPv4, port mặc định 5500, cấu hình được bằng tham số.
+- Mỗi thông điệp là **một dòng văn bản UTF-8 kết thúc bằng `\n`**. Bên nhận chấp nhận cả `\r\n` và bỏ `\r` ở cuối dòng.
+- Một lần `recv()` có thể chứa một phần dòng hoặc nhiều dòng. Bên nhận gom byte vào bộ đệm riêng của từng kết nối, chỉ xử lý khi đã gặp `\n`, phần còn dư giữ lại cho lần sau.
+- Các phần trong dòng cách nhau bởi một hoặc nhiều dấu cách/tab. Riêng dòng câu hỏi `Q` dùng thêm `|` để tách nội dung vì nội dung có dấu cách (mục 5).
+- Tên lệnh viết HOA và phân biệt hoa thường. Client CLI tự đổi từ đầu tiên người dùng gõ sang chữ hoa trước khi gửi.
+- Dòng rỗng (chỉ có dấu cách) bị bỏ qua, không có response.
 
-Header không hợp lệ hoặc JSON/envelope hỏng đến mức không xác định được request ID: ghi log và đóng connection. Không quét tìm frame tiếp theo trong dữ liệu không tin cậy. Request có envelope hợp lệ nhưng op/data sai: trả response lỗi và giữ connection.
+Giới hạn:
 
-## 2. Envelope
-
-Request gồm đúng `v`, `kind`, `id`, `op`, `data`:
-
-```json
-{"v":1,"kind":"REQUEST","id":1,"op":"ROOM_JOIN","data":{"room_id":12}}
-```
-
-Response thành công gồm `v`, `kind`, `id`, `op`, `ok`, `data`; lỗi có `error` thay cho `data`:
-
-```json
-{"v":1,"kind":"RESPONSE","id":1,"op":"ROOM_JOIN","ok":true,"data":{"room_id":12,"state":"WAITING","participant_count":1}}
-```
-
-```json
-{"v":1,"kind":"RESPONSE","id":1,"op":"ROOM_JOIN","ok":false,"error":{"code":"ROOM_NOT_WAITING","message":"Phòng đã bắt đầu hoặc kết thúc."}}
-```
-
-Event không có request ID, gồm `v`, `kind`, `seq`, `event`, `data`:
-
-```json
-{"v":1,"kind":"EVENT","seq":1,"event":"ROOM_UPDATED","data":{"room_id":12,"state":"WAITING","participant_count":2}}
-```
-
-- `v` luôn là integer 1. Version khác: nếu envelope đọc được thì trả `UNSUPPORTED_VERSION` rồi đóng sau khi flush có giới hạn thời gian 1 giây.
-- `id` là integer 1-2147483647, tăng nghiêm ngặt trong một connection; reconnect bắt đầu lại từ 1. ID lặp/giảm là lỗi protocol, đóng kết nối để tránh ghép nhầm response. Hết miền ID thì reconnect.
-- Response luôn echo ID/op của request. Op không tồn tại trả `UNKNOWN_OPERATION`.
-- `seq` tăng từ 1 theo từng connection; không dùng để replay qua reconnect. Nguồn sự thật sau reconnect là GET/list.
-- Request được xử lý theo thứ tự frame. Response đồng bộ được enqueue theo thứ tự xử lý. REGISTER/LOGIN chờ worker nên response cho PING, QUIT hoặc một command bị từ chối vì AUTH_PENDING có thể đến trước response auth. Client gửi nhiều request phải ghép response theo `id`; QUIT có thể đóng kết nối trước khi job auth hoàn tất. Event có thể xen giữa các response. Trong cùng một handler, response cho người gọi được enqueue trước event do handler đó tạo ra cho chính họ.
-- V1 client chính thức chỉ giữ một request đang chờ; server vẫn phải parse đúng nhiều request đã được gộp trong stream.
-- `message` phục vụ người đọc, client xử lý theo `error.code`, không so khớp câu tiếng Việt.
-
-## 3. Các kiểu dữ liệu dùng chung
-
-ID tài nguyên là integer dương trong miền an toàn JSON 1-9007199254740991; server không sinh vượt miền này. Mọi timestamp `*_at_ms`/`ends_at_ms` là integer UTC Unix milliseconds; `remaining_ms >= 0` dựa trên monotonic ở server. `duration_sec` là integer giây.
-
-Các schema sau mô tả payload công khai; dấu `?` nghĩa là trường có thể bỏ qua, không phải ký tự trong JSON:
-
-```text
-User = { user_id, username }
-RoomSummary = {
-  room_id, owner_username, state, question_count, duration_sec,
-  participant_count, started_at_ms: integer|null, ends_at_ms: integer|null,
-  finish_reason: null|"DEADLINE"|"SERVER_RESTART"
-}
-Question = { question_id, ordinal, text, options: {A: string, B: string, C: string, D: string} }
-SavedAnswer = { question_id, choice: "A"|"B"|"C"|"D" }
-AttemptSummary = {
-  attempt_id, mode: "PRACTICE"|"ROOM", room_id: integer|null,
-  status: "ACTIVE"|"SUBMITTED"|"EXPIRED"|"ABORTED",
-  question_count, started_at_ms, ends_at_ms
-}
-AttemptView = {
-  ...AttemptSummary, remaining_ms, questions: [Question], answers: [SavedAnswer],
-  result_available: boolean
-}
-Receipt = { attempt_id, status, finalized_at_ms, result_available: boolean }
-Result = {
-  attempt_id, room_id: integer|null, status, correct_count: integer|null,
-  question_count, finalized_at_ms, reason: null|"SERVER_RESTART"
-}
-```
-
-`AttemptView` có thể trả cả bài đã kết thúc cho chính thí sinh, nhưng không có `correct_choice`/đáp án đúng. `remaining_ms` bằng 0 với bài terminal, kể cả SUBMITTED trong phòng vẫn đang RUNNING; `ends_at_ms` vẫn giữ deadline chung của phòng. `Receipt` không chứa số đúng. ABORTED có `correct_count = null`. Lấy điểm chỉ qua RESULT_GET hoặc RESULT_AVAILABLE sau khi đủ điều kiện công bố.
-
-## 4. Danh sách command
-
-`{}` nghĩa là object rỗng. Phân trang có `offset` mặc định 0, `limit` mặc định 20, miền 1-50; trả `items`, `next_offset` (integer hoặc null). Kiểm tra quyền trước khi truy vấn/phân trang để không lộ dữ liệu.
-
-| Op | Data request | Data response thành công | Điều kiện riêng |
-| --- | --- | --- | --- |
-| PING | `{}` | `{server_time_ms}` | Mọi trạng thái, kể cả AUTH_PENDING |
-| REGISTER | `{username, password}` | `{user: User}` | Khách, kiểm tra username/password theo yêu cầu |
-| LOGIN | `{username, password}` | `{user: User, active_context}` | Khách; active_context là null hoặc object mô tả dưới đây |
-| LOGOUT | `{}` | `{logged_out:true}` | Đã login; không hủy bài/phòng |
-| QUIT | `{}` | `{closing:true}` | Flush tối đa 1 giây rồi đóng; không có tác dụng rời phòng |
-| ROOM_CREATE | `{question_count, duration_sec}` | `{room: RoomSummary}` | Đã login, rảnh, đủ tài nguyên |
-| ROOM_LIST | `{offset?, limit?}` | `{items:[RoomSummary], next_offset}` | Đã login; sắp theo room_id giảm dần |
-| ROOM_GET | `{room_id}` | `{room:RoomSummary, participants?, attempt_id?}` | Người ngoài chỉ xem phòng WAITING; thành viên/chủ phòng xem phòng của mình ở mọi trạng thái |
-| ROOM_JOIN | `{room_id}` | `{room_id, state, participant_count}` | WAITING và còn chỗ; cùng thành viên gọi lặp trả trạng thái hiện có khi còn WAITING |
-| ROOM_LEAVE | `{room_id}` | `{room_id, left:true}` | Chỉ thí sinh của phòng WAITING; gọi lặp khi không còn thuộc phòng trả NOT_A_MEMBER |
-| ROOM_START | `{room_id}` | `{room_id, state:"RUNNING", started_at_ms, ends_at_ms}` | Chỉ chủ phòng WAITING, có ít nhất một thí sinh |
-| PRACTICE_START | `{}` | `{attempt:AttemptView}` | Đã login, rảnh; preset 10 câu/300 giây |
-| ATTEMPT_LIST | `{offset?, limit?}` | `{items:[AttemptSummary], next_offset}` | Chỉ bài của mình, sắp attempt_id giảm dần |
-| ATTEMPT_GET | `{attempt_id}` | `{attempt:AttemptView}` | Chỉ chủ sở hữu bài, dùng khôi phục sau reconnect |
-| ANSWER_SET | `{attempt_id, question_id, choice}` | `{attempt_id, question_id, choice, saved:true}` | Bài của mình ACTIVE, trước deadline; choice A-D hoặc null để xóa |
-| ATTEMPT_SUBMIT | `{attempt_id, answers:[SavedAnswer]}` | `{receipt:Receipt, result?:Result}` | Bài của mình; xử lý chốt/lặp theo mục 5 |
-| RESULT_GET | `{attempt_id}` | `{result:Result}` | Bài của mình; luyện tập kết thúc hoặc phòng FINISHED |
-| ROOM_RESULTS | `{room_id, offset?, limit?}` | `{room_id, items:[{user:User, result:Result}], next_offset}` | Chủ phòng FINISHED; sắp theo user_id tăng dần |
-
-`active_context` trong LOGIN:
-
-```text
-null
-{kind:"OWNED_ROOM", room_id, state}
-{kind:"ROOM_MEMBER", room_id, state, attempt_id:integer|null}
-{kind:"PRACTICE", attempt_id}
-```
-
-Trong M1, LOGIN trả `active_context: null`. Với những lệnh phòng/bài trong bảng, khách nhận `AUTH_REQUIRED`; phiên đã đăng nhập nhận `UNKNOWN_OPERATION` cho đến khi mốc triển khai lệnh tương ứng hoàn thành.
-
-ROOM_GET: chỉ chủ phòng và các thành viên được thấy `participants: [{user:User, online:boolean}]`; thành viên có bài nhận `attempt_id` của mình, không nhận ID bài người khác. Chủ phòng không nhận attempt_id của thí sinh qua endpoint này. Người ngoài không thấy hai trường này. Xem điểm người khác chỉ dùng ROOM_RESULTS với quyền chủ phòng.
-
-## 5. Ngữ nghĩa nộp bài và lỗi tại deadline
-
-1. Xác thực phiên/quyền với attempt, kiểm tra cấu trúc `answers`: không trùng question_id, chỉ ID thuộc bài, choice A-D, tối đa question_count.
-2. Nếu bài còn ACTIVE và trước deadline: transaction thay toàn bộ answers, chấm, chuyển SUBMITTED, commit rồi trả receipt. Luyện tập kèm `result`; phòng đang RUNNING không kèm điểm.
-3. Nếu ACTIVE nhưng đã đến deadline: finalize EXPIRED từ answers đã lưu trước đó rồi trả receipt EXPIRED; payload muộn không được lưu. Có thể kèm result nếu đã được công bố. Nếu transaction finalize lỗi, trả lỗi lưu trữ và không báo đã chốt thành công.
-4. Nếu đã SUBMITTED/EXPIRED: request hợp lệ trả receipt cũ, bỏ qua việc thay answers; có thể kèm result nếu được công bố. Đây là cơ chế retry khi mất ACK; dùng request ID mới.
-5. Nếu ABORTED: trả `ATTEMPT_ABORTED`, có thể xem trạng thái/lý do bằng GET; không tạo điểm mới.
-
-Nếu timer đã chốt EXPIRED trước khi submit đến handler, bước 4 áp dụng và vẫn trả cùng receipt EXPIRED. Response không phụ thuộc vào việc timer hay request phát hiện hết giờ trước. Client xử lý status server là quyết định cuối, không suy ra đã SUBMITTED chỉ vì `ok:true`; thông báo rõ rằng bài đã hết giờ và được chấm bằng đáp án lưu trước đó.
-
-ANSWER_SET sau deadline không sửa dữ liệu: bài hết giờ/EXPIRED trả `DEADLINE_EXCEEDED`; SUBMITTED trả `ATTEMPT_FINALIZED`; ABORTED trả `ATTEMPT_ABORTED`. Nếu cần finalize nhưng lưu trữ đang lỗi thì trả lỗi lưu trữ, vẫn không nhận đáp án muộn.
-
-## 6. Event server chủ động
-
-| Event | Data | Người nhận và thời điểm |
+| Hướng | Độ dài tối đa một dòng (kể cả `\n`) | Vượt giới hạn |
 | --- | --- | --- |
-| ROOM_UPDATED | `{room_id, state, participant_count}` | Chủ phòng và thành viên đang online khi JOIN/LEAVE/START/kết thúc; không broadcast tới mọi tài khoản |
-| EXAM_STARTED | `{room_id, attempt:AttemptView}` | Từng thí sinh online, sau commit start; chứa đầy đủ câu hỏi công khai |
-| ATTEMPT_FINALIZED | `{receipt:Receipt}` | Chủ bài đang online khi hết giờ; submit chủ động đã có response nên không cần event trùng |
-| RESULT_AVAILABLE | `{result:Result}` | Chủ bài online: luyện tập hết giờ; hoặc mọi thí sinh khi phòng kết thúc, kể cả đã nộp sớm |
-| ROOM_FINISHED | `{room_id, finish_reason}` | Chủ phòng và thành viên online sau khi toàn phòng đã commit; chủ phòng dùng ROOM_RESULTS |
+| Client → server | 512 byte | Server trả `400 BAD_REQUEST LINE_TOO_LONG` rồi đóng kết nối |
+| Server → client | 4096 byte | Không xảy ra vì nội dung câu hỏi bị giới hạn khi nạp |
 
-Không bắt buộc event đối với PRACTICE_START vì response đã có đề, cũng không yêu cầu client ACK event. Event không được lưu vào queue vô hạn để chờ người offline. Khi reconnect, dùng LOGIN active_context, ROOM_GET, ATTEMPT_LIST/GET và RESULT_GET. Mỗi connection chỉ nhận sự kiện của chính mình và phòng mình tham gia/tổ chức.
-
-## 7. Mã lỗi
-
-| Code | Ý nghĩa |
-| --- | --- |
-| INVALID_ARGUMENT | Thiếu/sai kiểu/range/trường lạ, danh sách câu hỏi trùng hoặc choice không hợp lệ |
-| UNKNOWN_OPERATION / UNSUPPORTED_VERSION | Op/version chưa hỗ trợ |
-| AUTH_REQUIRED / ALREADY_AUTHENTICATED / AUTH_PENDING | Sai trạng thái phiên cho command |
-| INVALID_CREDENTIALS / USERNAME_TAKEN / SESSION_EXISTS | Sai đăng nhập, username trùng, tài khoản đang có phiên |
-| FORBIDDEN | Không có quyền trên tài nguyên tồn tại |
-| NOT_FOUND | Không có room/attempt tương ứng |
-| ACTIVITY_CONFLICT | Tài khoản đang có hoạt động chưa kết thúc |
-| ROOM_NOT_WAITING / ROOM_NOT_FINISHED / ROOM_FULL / ROOM_EMPTY | Sai trạng thái/cấu hình phòng để thao tác |
-| NOT_A_MEMBER | Không phải thí sinh của phòng cần rời |
-| QUESTION_BANK_INSUFFICIENT | Không đủ câu hỏi hợp lệ đang hoạt động |
-| ATTEMPT_FINALIZED / ATTEMPT_ABORTED / DEADLINE_EXCEEDED | Không còn được sửa hoặc nộp bài |
-| RESULT_NOT_AVAILABLE | Bài chưa kết thúc hoặc phòng chưa công bố |
-| LIMIT_EXCEEDED / SERVER_BUSY | Quá giới hạn phòng, kết nối hoặc queue auth |
-| STORAGE_BUSY / STORAGE_ERROR / INTERNAL_ERROR | Không thể hoàn thành do lỗi lưu trữ/nội bộ |
-
-Trường hợp quá số connection có thể đóng ngay sau accept thay vì gửi lỗi vì chưa có request ID. Lỗi không trả stack trace, SQL, hash mật khẩu hoặc đường dẫn nội bộ.
-
-## 8. Ví dụ phiên thi rút gọn
-
-Các dòng dưới đây là JSON payload để đọc; khi chạy, **mỗi dòng đều phải được thêm header 4 byte độ dài**. Các connection H (host) và S (student) có chuỗi ID riêng. Ví dụ lược bỏ response thành công không liên quan.
+Ví dụ trên đường truyền, client gõ `login alice 12345678`:
 
 ```text
-H -> LOGIN          {"username":"host","password":"demo-host-pass"}       id=1
-S -> LOGIN          {"username":"student","password":"demo-student-pass"} id=1
-H -> ROOM_CREATE    {"question_count":10,"duration_sec":300}              id=2
-S -> ROOM_JOIN      {"room_id":12}                                      id=2
-H <- ROOM_UPDATED   {"room_id":12,"state":"WAITING","participant_count":1}
-H -> ROOM_START     {"room_id":12}                                      id=3
-S <- EXAM_STARTED   {"room_id":12,"attempt":{... đầy đủ đề ...}}
-S -> ANSWER_SET     {"attempt_id":41,"question_id":7,"choice":"A"}      id=3
-S -> ATTEMPT_SUBMIT {"attempt_id":41,"answers":[{"question_id":7,"choice":"A"}]} id=4
-S <- RESPONSE       receipt SUBMITTED; result_available=false; chưa có điểm
-... đến deadline, server kết thúc phòng ...
-S <- RESULT_AVAILABLE result của attempt 41
-H <- ROOM_FINISHED    {"room_id":12,"finish_reason":"DEADLINE"}
-H -> ROOM_RESULTS    {"room_id":12}                                    id=4
+C → S:  LOGIN alice 12345678\n
+S → C:  200 OK LOGGED_IN 1 alice\n
 ```
 
-Không dùng các dòng rút gọn có `...` làm fixture máy. M0 phải tạo fixture JSON đầy đủ, tính lại header theo byte UTF-8 và dùng chung cho test C/Python.
+## 2. Response và event
+
+Mỗi lệnh nhận đúng một **response**. Dòng đầu có dạng:
+
+```text
+<CODE> <STATUS> [nội dung]
+```
+
+| Code | Status | Ý nghĩa |
+| --- | --- | --- |
+| 200 | OK | Thành công |
+| 400 | BAD_REQUEST | Sai cú pháp, sai số tham số hoặc giá trị ngoài miền |
+| 401 | UNAUTHORIZED | Chưa đăng nhập hoặc sai tài khoản/mật khẩu |
+| 403 | FORBIDDEN | Đã đăng nhập nhưng không có quyền trên tài nguyên |
+| 404 | NOT_FOUND | Không có phòng/bài tương ứng |
+| 409 | CONFLICT | Trạng thái hiện tại không cho phép thao tác |
+| 500 | SERVER_ERROR | Lỗi lưu trữ hoặc lỗi nội bộ |
+| 503 | BUSY | Quá giới hạn tài nguyên của server |
+
+- Response lỗi luôn có **một mã lý do** viết HOA ngay sau status, ví dụ `409 CONFLICT USERNAME_TAKEN`. Client xử lý theo code và mã lý do, không phân tích câu chữ.
+- Response thành công có thể kèm **khối dữ liệu**: tham số cuối cùng của dòng đầu là số dòng N, ngay sau đó là đúng N dòng dữ liệu. Các dòng đầu có khối là `200 OK ROOMS`, `200 OK ATTEMPTS`, `200 OK RESULTS`, `200 OK ATTEMPT` và `EVENT EXAM_STARTED`.
+- Server ghi toàn bộ một response (dòng đầu + khối dữ liệu) vào bộ đệm gửi trong một lần xử lý, nên không có dòng nào khác chen vào giữa.
+- Server xử lý các lệnh của một kết nối theo đúng thứ tự nhận. Client CLI chính thức chỉ gửi lệnh tiếp theo sau khi nhận response của lệnh trước.
+
+**Event** là dòng do server chủ động gửi, luôn bắt đầu bằng `EVENT`:
+
+```text
+EVENT <TÊN_EVENT> [tham số...]
+```
+
+Event có thể đến bất cứ lúc nào giữa hai response, kể cả khi người dùng đang gõ lệnh. Event có khối dữ liệu dùng cùng quy tắc "N dòng theo sau".
+
+## 3. Danh sách lệnh
+
+Cột "Khi nào được dùng" tóm tắt điều kiện; quy tắc nghiệp vụ đầy đủ ở [đặc tả yêu cầu](01-YEU_CAU.md).
+
+| Lệnh | Response thành công | Khi nào được dùng |
+| --- | --- | --- |
+| `PING` | `200 OK PONG` | Mọi lúc |
+| `QUIT` | `200 OK BYE` rồi server đóng kết nối | Mọi lúc; không rời phòng/hủy bài |
+| `REGISTER <username> <password>` | `200 OK REGISTERED <user_id>` | Chưa đăng nhập; đăng ký không tự đăng nhập |
+| `LOGIN <username> <password>` | `200 OK LOGGED_IN <user_id> <username>` | Chưa đăng nhập |
+| `LOGOUT` | `200 OK LOGGED_OUT` | Đã đăng nhập; không hủy bài/phòng |
+| `PRACTICE` | Khối bài làm (mục 5), header `200 OK ATTEMPT ...` | Đã đăng nhập, đang rảnh |
+| `ROOM_CREATE <question_count> <duration_sec>` | `200 OK ROOM <room_id>` | Đã đăng nhập, đang rảnh |
+| `ROOM_LIST` | `200 OK ROOMS <N>` + N dòng `ROOM` | Đã đăng nhập |
+| `ROOM_JOIN <room_id>` | `200 OK JOINED <room_id> <member_count>` | Phòng WAITING, còn chỗ, đang rảnh |
+| `ROOM_LEAVE <room_id>` | `200 OK LEFT <room_id>` | Thí sinh của phòng WAITING |
+| `ROOM_START <room_id>` | `200 OK STARTED <room_id> <duration_sec>` | Chủ phòng, phòng WAITING có thí sinh |
+| `ANSWER <attempt_id> <question_id> <A\|B\|C\|D\|->` | `200 OK SAVED <attempt_id> <question_id> <choice>` | Bài của mình còn ACTIVE, trước deadline; `-` xóa đáp án |
+| `SUBMIT <attempt_id>` | `200 OK FINAL <attempt_id> <status> <score>` | Bài của mình (mục 6) |
+| `ATTEMPT_LIST` | `200 OK ATTEMPTS <N>` + N dòng `ATTEMPT` | Đã đăng nhập; chỉ bài của mình |
+| `ATTEMPT_GET <attempt_id>` | Khối bài làm (mục 5) | Chủ bài; dùng để lấy lại đề sau khi đăng nhập lại |
+| `RESULT <attempt_id>` | `200 OK RESULT <attempt_id> <status> <correct>/<total>` | Chủ bài; luyện tập đã kết thúc hoặc phòng FINISHED |
+| `ROOM_RESULTS <room_id>` | `200 OK RESULTS <room_id> <N>` + N dòng `R` | Chủ phòng, phòng FINISHED |
+
+Quy tắc tham số:
+
+- `username`: 3-32 ký tự `[a-z0-9_]`.
+- `password`: 8-64 ký tự ASCII nhìn thấy được (mã 33-126), không có dấu cách. Mật khẩu đi trên TCP thuần, chỉ dùng trong môi trường lab.
+- Số nguyên (ID, số câu, giây) viết thập phân, không dấu, không có số 0 ở đầu; ngoài miền thì trả `400 BAD_REQUEST INVALID_ARGUMENT`.
+- Thừa hoặc thiếu tham số trả `400 BAD_REQUEST INVALID_ARGUMENT`. Lệnh không tồn tại trả `400 BAD_REQUEST UNKNOWN_COMMAND`.
+
+Trong M1, server mới cài đặt `PING`, `QUIT`, `REGISTER`, `LOGIN`, `LOGOUT`. Các lệnh còn lại trong bảng trả `401 UNAUTHORIZED AUTH_REQUIRED` với khách và `400 BAD_REQUEST UNKNOWN_COMMAND` với người đã đăng nhập cho đến mốc cài đặt tương ứng.
+
+## 4. Dòng dữ liệu trong khối
+
+| Dòng | Dùng trong | Ý nghĩa |
+| --- | --- | --- |
+| `ROOM <room_id> <owner> <state> <question_count> <duration_sec> <member_count>` | `ROOM_LIST` | `state` là WAITING, RUNNING hoặc FINISHED. Trả tối đa 50 phòng mới nhất, `room_id` giảm dần |
+| `ATTEMPT <attempt_id> <mode> <room_id\|-> <status> <score>` | `ATTEMPT_LIST` | `mode` là PRACTICE hoặc ROOM. Trả tối đa 50 bài mới nhất |
+| `R <username> <status> <score>` | `ROOM_RESULTS` | Sắp theo username |
+| `Q <question_id> <saved_choice\|-> <text>\|<A>\|<B>\|<C>\|<D>` | Khối bài làm | Câu hỏi công khai, không có đáp án đúng |
+
+`status` của bài là ACTIVE, SUBMITTED, EXPIRED hoặc ABORTED. `score` là `<correct>/<total>` khi đã được công bố, `PENDING` khi bài phòng đã chốt nhưng phòng chưa kết thúc, `-` khi bài còn ACTIVE hoặc ABORTED.
+
+## 5. Khối bài làm
+
+`PRACTICE`, `ATTEMPT_GET` và event `EXAM_STARTED` gửi đề theo cùng một mẫu:
+
+```text
+200 OK ATTEMPT <attempt_id> <status> <remaining_sec> <N>
+Q <question_id> <saved_choice|-> <text>|<A>|<B>|<C>|<D>     (N dòng)
+```
+
+- `remaining_sec` tính bằng đồng hồ monotonic của server, làm tròn xuống; bằng 0 với bài đã kết thúc.
+- Nội dung câu hỏi và lựa chọn không chứa `|`, `\r`, `\n`; server kiểm tra điều này khi nạp ngân hàng câu hỏi.
+- Không có lệnh hay response nào gửi đáp án đúng cho client.
+
+Ví dụ:
+
+```text
+200 OK ATTEMPT 41 ACTIVE 300 2
+Q 7 - TCP là giao thức hướng dòng hay hướng thông điệp?|Hướng dòng byte|Hướng thông điệp|Chỉ truyền văn bản|Không cần kết nối
+Q 12 B Hàm nào chờ nhiều socket cùng lúc?|recv|poll|bind|listen
+```
+
+## 6. Nộp bài và deadline
+
+`SUBMIT` chốt bài bằng các đáp án đã lưu bằng `ANSWER`. Client không gửi lại toàn bộ đáp án.
+
+1. Kiểm tra bài thuộc người đang đăng nhập, nếu không trả `403 FORBIDDEN NOT_OWNER` hoặc `404 NOT_FOUND ATTEMPT_NOT_FOUND`.
+2. Bài ACTIVE và trước deadline: chấm, chuyển SUBMITTED trong một transaction, trả `200 OK FINAL <id> SUBMITTED <score>`. Luyện tập có điểm ngay; bài phòng trả `PENDING` cho đến khi phòng FINISHED.
+3. Bài ACTIVE nhưng đã tới deadline: chấm bằng đáp án đã lưu, chuyển EXPIRED, trả `200 OK FINAL <id> EXPIRED <score>`.
+4. Bài đã SUBMITTED/EXPIRED: trả lại đúng dòng FINAL cũ, không chấm lại. Client có thể gửi lại SUBMIT khi mất response.
+5. Bài ABORTED: trả `409 CONFLICT ATTEMPT_ABORTED`.
+
+`ANSWER` sau deadline không sửa dữ liệu và trả `409 CONFLICT DEADLINE_EXCEEDED`; với bài đã chốt trả `409 CONFLICT ATTEMPT_FINALIZED`. Mốc so sánh là thời điểm server xử lý dòng hoàn chỉnh; bằng deadline là đã hết giờ.
+
+## 7. Event
+
+| Event | Người nhận và thời điểm |
+| --- | --- |
+| `EVENT ROOM_UPDATED <room_id> <state> <member_count>` | Chủ phòng và thành viên đang online khi JOIN, LEAVE, START, kết thúc |
+| `EVENT EXAM_STARTED <room_id> <attempt_id> <status> <remaining_sec> <N>` + N dòng `Q` | Từng thí sinh đang online, sau khi START commit |
+| `EVENT RESULT <attempt_id> <status> <correct>/<total>` | Chủ bài đang online: luyện tập hết giờ, hoặc mọi thí sinh khi phòng kết thúc (kể cả người đã nộp sớm) |
+| `EVENT ROOM_FINISHED <room_id>` | Chủ phòng và thành viên đang online sau khi cả phòng đã commit |
+
+`EXAM_STARTED` có dạng:
+
+```text
+EVENT EXAM_STARTED 12 41 ACTIVE 300 10
+Q ...                                                  (10 dòng)
+```
+
+Server không lưu event cho người offline. Khi đăng nhập lại, client dùng `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT` để lấy trạng thái hiện tại.
+
+## 8. Mã lý do lỗi
+
+| Code | Mã lý do |
+| --- | --- |
+| 400 | `INVALID_ARGUMENT`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG` |
+| 401 | `AUTH_REQUIRED`, `INVALID_CREDENTIALS` |
+| 403 | `NOT_OWNER`, `NOT_MEMBER` |
+| 404 | `ROOM_NOT_FOUND`, `ATTEMPT_NOT_FOUND` |
+| 409 | `ALREADY_LOGGED_IN`, `USERNAME_TAKEN`, `SESSION_EXISTS`, `ACTIVITY_CONFLICT`, `ROOM_NOT_WAITING`, `ROOM_FULL`, `ROOM_EMPTY`, `ROOM_NOT_FINISHED`, `ATTEMPT_FINALIZED`, `ATTEMPT_ABORTED`, `DEADLINE_EXCEEDED`, `RESULT_NOT_AVAILABLE`, `QUESTION_BANK_INSUFFICIENT` |
+| 500 | `STORAGE_ERROR`, `INTERNAL_ERROR` |
+| 503 | `LIMIT_EXCEEDED` |
+
+Sai username và sai mật khẩu đều trả `401 UNAUTHORIZED INVALID_CREDENTIALS`. Khi server đã đủ 128 kết nối, kết nối mới nhận `503 BUSY LIMIT_EXCEEDED` rồi bị đóng. Response lỗi không chứa SQL, đường dẫn hay dữ liệu nội bộ.
+
+## 9. Ví dụ phiên thi
+
+H là chủ phòng, S là thí sinh, mỗi người một kết nối.
+
+```text
+H → LOGIN host hostpass1              H ← 200 OK LOGGED_IN 1 host
+S → LOGIN student studpass1           S ← 200 OK LOGGED_IN 2 student
+H → ROOM_CREATE 10 300                H ← 200 OK ROOM 12
+S → ROOM_JOIN 12                      S ← 200 OK JOINED 12 1
+                                      H ← EVENT ROOM_UPDATED 12 WAITING 1
+H → ROOM_START 12                     H ← 200 OK STARTED 12 300
+                                      S ← EVENT EXAM_STARTED 12 41 ACTIVE 300 10
+                                      S ← Q 7 - ... (10 dòng)
+S → ANSWER 41 7 A                     S ← 200 OK SAVED 41 7 A
+S → SUBMIT 41                         S ← 200 OK FINAL 41 SUBMITTED PENDING
+... hết 300 giây ...
+                                      S ← EVENT RESULT 41 SUBMITTED 7/10
+                                      S ← EVENT ROOM_FINISHED 12
+                                      H ← EVENT ROOM_FINISHED 12
+H → ROOM_RESULTS 12                   H ← 200 OK RESULTS 12 1
+                                      H ← R student SUBMITTED 7/10
+```
+
+Có thể thử giao thức bằng tay với `nc 127.0.0.1 5500` vì mọi thông điệp đều là văn bản.

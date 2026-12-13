@@ -10,7 +10,7 @@ Luồng phụ thuộc chính:
 
 ```mermaid
 flowchart LR
-    M0[M0 / build + frame] --> M1[M1 / auth + session]
+    M0[M0 / build + truyền dòng] --> M1[M1 / auth + session]
     M1 --> M2[M2 / practice]
     M2 --> M3[M3 / waiting room]
     M3 --> M4[M4 / room exam + grading]
@@ -25,36 +25,36 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 ### M0 - Nền tảng build, giao thức và I/O (2-3 ngày)
 
 - P0-01: Tạo skeleton C, Makefile, include/src/tests, flags cảnh báo, ignore binary/DB/log/runtime. Xác nhận dependency thực tế và ghi hướng dẫn cài đặt.
-- P0-02: Viết migration schema ban đầu, repository wrapper, transaction helper và clock interface có fake clock.
-- P0-03: Implement encoder/parser 4-byte length + JSON; kiểm tra kích thước, kiểu, duplicate key, độ sâu; tạo fixture dùng chung C/Python.
-- P0-04: Server `poll()` nonblocking, connection lifecycle, output queue/offset, PING/QUIT, giới hạn/fairness/timeouts và log kết nối.
-- P0-05: Client CLI kết nối, poll stdin/socket, dispatch response/event; test chia/gộp frame, gửi thiếu và client chậm.
+- P0-02: Viết schema SQLite trong `db.c` (`CREATE TABLE IF NOT EXISTS`) và hàm transaction.
+- P0-03: `line_buffer`: gom byte, tách dòng theo `\n`, giới hạn 512 byte; unit test chia/gộp dòng.
+- P0-04: Server `poll()` nonblocking, mảng `client_t`, bộ đệm gửi 256 KiB, PING/QUIT, giới hạn 128 kết nối và log kết nối.
+- P0-05: Client CLI kết nối, poll stdin/socket, in response/event; test chia/gộp dòng, gửi thiếu và client chậm.
 
-**Hoàn thành khi:** hai client trao đổi PING độc lập; frame chia byte/gộp được xử lý đúng; đóng một client không ảnh hưởng client khác; sanitizer không báo lỗi parser. Chứng minh nền tảng FR-01/02.
+**Hoàn thành khi:** hai client trao đổi PING độc lập; dòng bị chia byte/gộp được xử lý đúng; đóng một client không ảnh hưởng client khác; sanitizer không báo lỗi. Chứng minh nền tảng FR-01/02.
 
 ### M1 - Tài khoản, phiên và quyền (2-3 ngày)
 
-- P1-01: REGISTER/LOGIN/LOGOUT, validation, salt/hash, worker pool + completion pipe, ràng buộc username DB.
-- P1-02: Session map theo connection_id, một phiên/tài khoản, auth pending, cleanup sau disconnect/job hoàn thành muộn.
-- P1-03: Middleware AUTH_REQUIRED và helper quyền sở hữu; lỗi thống nhất, không tin actor client.
-- P1-04: Log auth thành công/thất bại có redaction; benchmark chi phí hash và queue khi mạng đang có PING.
+- P1-01: REGISTER/LOGIN/LOGOUT, kiểm tra username/password, PBKDF2 có salt, ràng buộc username UNIQUE trong DB.
+- P1-02: Phiên là `user_id` trong `client_t`, một phiên/tài khoản, giải phóng khi logout/đóng kết nối.
+- P1-03: Kiểm tra `401 UNAUTHORIZED AUTH_REQUIRED` cho mọi lệnh cần đăng nhập; không nhận user_id từ client.
+- P1-04: Log auth thành công/thất bại, không ghi mật khẩu.
 
-**Hoàn thành khi:** đăng ký rồi restart vẫn login được; sai password/username trùng bị từ chối; logout/đóng connection giải phóng phiên; hai đăng ký cùng tên chỉ một thành công; auth load không dừng event loop. FR-03/04 và phần nền FR-05.
+**Hoàn thành khi:** đăng ký rồi restart vẫn login được; sai password/username trùng bị từ chối; logout/đóng connection giải phóng phiên; hai đăng ký cùng tên chỉ một thành công. FR-03/04 và phần nền FR-05.
 
 ### M2 - Một luồng luyện tập hoàn chỉnh (2-3 ngày)
 
 - P2-01: Import/validate ngân hàng câu hỏi và fixture ít nhất 50 câu; chọn đề không lặp, snapshot server-side.
-- P2-02: PRACTICE_START, ATTEMPT_LIST/GET, ANSWER_SET, ATTEMPT_SUBMIT, RESULT_GET.
-- P2-03: Timer monotonic, full snapshot khi submit, tự chấm khi hết giờ, retry submit trả receipt cũ.
+- P2-02: PRACTICE, ATTEMPT_LIST/GET, ANSWER, SUBMIT, RESULT.
+- P2-03: Timer monotonic, tự chấm khi hết giờ, gửi lại SUBMIT trả dòng FINAL cũ.
 - P2-04: CLI hiển thị đề, đáp án nháp/đã ACK, countdown và kết quả; kiểm thử đáp án đúng/sai/trống.
 
-**Hoàn thành khi:** client luyện tập từ login đến kết quả; submit sớm, hết giờ không thao tác, mất ACK rồi retry đều đúng; không có correct_choice trong wire payload. FR-06 và phần FR-11.
+**Hoàn thành khi:** client luyện tập từ login đến kết quả; submit sớm, hết giờ không thao tác, mất response rồi gửi lại đều đúng; không có đáp án đúng trên đường truyền. FR-06 và phần FR-11.
 
 ### M3 - Phòng chờ và điều khiển chủ phòng (2 ngày)
 
-- P3-01: ROOM_CREATE/LIST/GET/JOIN/LEAVE, phân trang và giới hạn phòng/thí sinh.
+- P3-01: ROOM_CREATE/LIST/JOIN/LEAVE và giới hạn phòng/thí sinh.
 - P3-02: Một hoạt động/account, chủ phòng không thi phòng mình, JOIN lặp và trạng thái WAITING.
-- P3-03: ROOM_UPDATED, danh sách thành viên/online đúng quyền, CLI cho host và student.
+- P3-03: EVENT ROOM_UPDATED đúng người nhận, CLI cho host và student.
 - P3-04: Transaction cạnh tranh JOIN/START, kiểm tra owner và ngân hàng ở thời điểm start; chuẩn bị dữ liệu snapshot.
 
 **Hoàn thành khi:** host tạo phòng; hai student nhìn thấy và tham gia; người ngoài không start; không lộ thông tin riêng; đầy phòng/đang bận bị từ chối. FR-07/08/09 và FR-05 theo tài nguyên.
@@ -71,9 +71,9 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 
 ### M5 - Khôi phục kết nối, dữ liệu và log (2-3 ngày)
 
-- P5-01: LOGIN active_context, lấy lại phòng/bài/đáp án đã ACK; kết quả người offline xem được sau khi login.
+- P5-01: Sau khi login lại, ATTEMPT_LIST/ATTEMPT_GET lấy lại bài và đáp án đã lưu; kết quả người offline xem được sau khi login.
 - P5-02: Recovery transaction cho server restart: ABORTED bài bị gián đoạn, giữ room chờ và lịch sử đã công bố.
-- P5-03: Hoàn thiện audit event, error paths, queue overflow, frame/heartbeat timeout, lỗi DB/log.
+- P5-03: Hoàn thiện log sự kiện, đường lỗi, client chậm, lỗi DB/log.
 - P5-04: Kiểm tra commit-before-ACK, rollback đồng bộ cache, không giữ secret hoặc tài nguyên khi đóng connection.
 
 **Hoàn thành khi:** kill/restart không làm mất tài khoản/kết quả đã commit; bài đang thi bị ghi ABORTED đúng spec; không tạo điểm 0 giả; log đủ truy vết và không có password/hash. FR-13 và các yêu cầu bền vững.
@@ -81,10 +81,10 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 ### M6 - Nghiệm thu, đo tải và đóng gói (2-3 ngày)
 
 - P6-01: Chạy ma trận kiểm thử toàn bộ rubric và ca biên trong [spec kiểm thử](06-KIEM_THU_VA_DEMO.md).
-- P6-02: Đo 32 client đang thi, deadline latency, p95 command nhỏ; giữ 128 connection; auth queue và slow consumer; ghi cấu hình máy/kết quả.
+- P6-02: Đo 32 client đang thi, độ trễ hết giờ, p95 command nhỏ; giữ 128 connection; client chậm; ghi cấu hình máy/kết quả.
 - P6-03: Chạy sanitizer và kiểm tra rò tài nguyên; sửa lỗi tìm thấy, chỉ chạy lại phần ảnh hưởng và bộ smoke cuối.
 - P6-04: Viết README cài/build/run, config, ví dụ giao thức, cách reset dữ liệu demo trong thư mục tạm; chuẩn bị dữ liệu và script demo.
-- P6-05: Ghi báo cáo thiết kế bám chương 2/3/4 lecture notes, lựa chọn I/O, framing, phiên/quyền, transaction và kết quả kiểm thử thực tế.
+- P6-05: Ghi báo cáo thiết kế bám chương 2/3/4 lecture notes, lựa chọn I/O, truyền dòng, phiên/quyền, transaction và kết quả kiểm thử thực tế.
 
 **Hoàn thành khi:** đủ 13 tiêu chí có bằng chứng pass, build sạch trên Linux, demo lặp lại được, tài liệu khớp implementation và mọi hạn chế thực tế được ghi rõ.
 
@@ -97,8 +97,8 @@ make
 make test
 make test-integration
 make test-sanitize
-./bin/quiz_server --host 127.0.0.1 --port 5500 --db ./runtime/quiz.db --log ./runtime/server.jsonl
-./bin/quiz_server --db ./runtime/quiz.db --import-questions ./data/questions.sample.json
+./bin/quiz_server --host 127.0.0.1 --port 5500 --db ./runtime/quiz.db --log ./runtime/server.log
+./bin/quiz_server --db ./runtime/quiz.db --import-questions ./data/questions.sample.txt
 ./bin/quiz_client 127.0.0.1 5500
 ```
 
@@ -110,13 +110,13 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 | Rủi ro | Biện pháp trong kế hoạch |
 | --- | --- |
-| Hiểu TCP như thông điệp, demo chạy nhưng fail khi chia/gộp | Làm frame parser và test ở M0 trước nghiệp vụ |
+| Hiểu TCP như thông điệp, demo chạy nhưng fail khi chia/gộp | Làm `line_buffer` và test ở M0 trước nghiệp vụ |
 | Client chờ input nên không nhận được đề/kết quả | Poll socket + stdin từ M0, demo event khi prompt đang mở |
-| Sai điểm ở sát deadline hoặc nộp hai lần | Clock inject, server quyết định thời gian, transaction và status terminal ở M2/M4 |
-| Hash/DB làm trễ cả phòng | Hash worker từ M1, transaction nhỏ; đo deadline và storage latency ở M6 |
+| Sai điểm ở sát deadline hoặc nộp hai lần | Hàm nghiệp vụ nhận `now` qua tham số, server quyết định thời gian, transaction và status terminal ở M2/M4 |
+| Hash/DB làm trễ cả phòng | PBKDF2 10000 vòng (vài ms), transaction nhỏ; đo độ trễ hết giờ ở M6 |
 | Phạm vi vượt thời gian | Hoàn thành CLI/TCP đủ điểm trước, giữ GUI/TLS ngoài v1 |
-| Seed quá ít hoặc snapshot vượt frame | Validate seed và encoded size trước start ở M2/M4 |
-| Điểm bị lộ khi submit sớm | Serializer riêng cho receipt/view/result, test wire payload ở M2/M4 |
+| Seed quá ít hoặc câu hỏi chứa ký tự phân cách | Kiểm tra seed khi import ở M2 |
+| Điểm bị lộ khi submit sớm | Dòng FINAL trả PENDING khi phòng chưa kết thúc, test ở M2/M4 |
 | Restart làm kỳ thi có kết quả không công bằng | Recovery ABORTED rõ ràng ở M5; không tự suy diễn phục hồi đồng hồ |
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
@@ -125,8 +125,8 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 | Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
-| M0 | Hoàn thành | Build sạch, 2 bộ unit test C và 13 ca tích hợp qua TCP đều đạt ở bản thường và bản ASan/UBSan. Xem [kết quả M0](06-KIEM_THU_VA_DEMO.md#kết-quả-m0). |
-| M1 | Hoàn thành | Đăng ký, đăng nhập, đăng xuất, một phiên mỗi tài khoản và kiểm tra đăng nhập ở server. 3 bộ unit test C và 24 ca tích hợp qua TCP đạt ở bản thường và bản ASan/UBSan. Xem [kết quả M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m1). |
+| M0 | Hoàn thành (v2) | Viết lại theo giao thức text theo dòng và một luồng `poll()`. `make test` đạt 3 bộ C; 11 ca tích hợp truyền dòng/I/O đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
+| M1 | Hoàn thành (v2) | Đăng ký, đăng nhập, đăng xuất, một phiên mỗi tài khoản, chặn khách ở mọi lệnh cần đăng nhập. 9 ca tích hợp tài khoản/phiên đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
 | M2 | Chưa bắt đầu | — |
 | M3 | Chưa bắt đầu | — |
 | M4 | Chưa bắt đầu | — |
