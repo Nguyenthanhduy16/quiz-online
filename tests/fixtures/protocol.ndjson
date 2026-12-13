@@ -1,4 +1,0 @@
-{"v":1,"kind":"REQUEST","id":1,"op":"PING","data":{}}
-{"v":1,"kind":"REQUEST","id":2,"op":"KIỂM_TRA","data":{}}
-{"v":1,"kind":"REQUEST","id":3,"op":"QUIT","data":{}}
-{"v":1,"kind":"EVENT","seq":1,"event":"ROOM_FINISHED","data":{"room_id":7,"finish_reason":"DEADLINE"}}
