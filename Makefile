@@ -91,3 +91,8 @@ test-db: $(BUILD_DIR)/tests/unit/test_db
 test: test-db
 
 -include $(BUILD_DIR)/tests/unit/test_db.d $(BUILD_DIR)/src/server/db.d
+
+$(BUILD_DIR)/quiz_client_text: $(BUILD_DIR)/src/client/client.o $(BUILD_DIR)/src/common/common.o
+	$(CC) $(LDFLAGS) $^ -o $@
+
+-include $(BUILD_DIR)/src/client/client.d
