@@ -10,36 +10,63 @@
 | [Cơ sở và quyết định thiết kế](docs/00-CO_SO_VA_QUYET_DINH.md) | Đối chiếu lecture notes, công nghệ, giả định và phạm vi |
 | [Đặc tả yêu cầu](docs/01-YEU_CAU.md) | Chức năng, phân quyền, trạng thái và quy tắc nghiệp vụ |
 | [Đặc tả kiến trúc](docs/02-KIEN_TRUC.md) | Module, vòng lặp I/O, bộ đệm, timer và client CLI |
-| [Đặc tả giao thức](docs/03-GIAO_THUC.md) | Framing TCP, request/response/event, lệnh, dữ liệu và lỗi |
+| [Đặc tả giao thức](docs/03-GIAO_THUC.md) | Giao thức text theo dòng, response/event, lệnh, dữ liệu và lỗi |
 | [Đặc tả dữ liệu](docs/04-DU_LIEU.md) | Lược đồ lưu trữ, transaction, chấm điểm, log và khôi phục |
 | [Kế hoạch thực hiện](docs/05-KE_HOACH.md) | Các mốc, công việc, phụ thuộc và điều kiện hoàn thành |
 | [Kế hoạch kiểm thử và demo](docs/06-KIEM_THU_VA_DEMO.md) | Ma trận đủ 20 điểm, ca lỗi và kịch bản trình bày |
 
 ## Trạng thái hiện tại
 
-M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên TCP cho mỗi tài khoản. Server lưu thông tin xác thực bằng PBKDF2-HMAC-SHA256 với salt riêng trên SQLite, xử lý băm mật khẩu ngoài vòng lặp `poll()` và ghi log xác thực dạng JSON Lines. Luyện tập bắt đầu ở M2 và thi theo phòng bắt đầu ở M3.
+M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. Luyện tập bắt đầu ở M2 và thi theo phòng ở M3.
 
-Đề bài là căn cứ về phạm vi bắt buộc. Các lựa chọn về C11, `poll()`, CLI, JSON, SQLite và khôi phục kết nối được ghi trong đặc tả. Khi thay đổi một quyết định, cập nhật đặc tả liên quan trước khi sửa mã.
+Đề bài là căn cứ về phạm vi bắt buộc. Khi thay đổi một quyết định thiết kế, cập nhật đặc tả liên quan trước khi sửa mã.
+
+## Mã nguồn
+
+| File | Nội dung |
+| --- | --- |
+| `src/common/common.c` | `line_buffer` gom byte và tách dòng theo `\n`; `send_all`, `set_nonblocking`, đồng hồ |
+| `src/server/main.c` | Đọc tham số, mở log và DB, tạo socket lắng nghe |
+| `src/server/server.c` | Vòng lặp `poll()`: accept, recv, send, đóng kết nối |
+| `src/server/commands.c` | Tách lệnh và các hàm `handle_<lệnh>` |
+| `src/server/auth.c` | Kiểm tra username/password, băm mật khẩu |
+| `src/server/db.c` | Lược đồ SQLite và câu truy vấn |
+| `src/server/log.c` | Ghi log mỗi sự kiện một dòng |
+| `src/client/client.c` | CLI: `poll()` bàn phím và socket, gửi lệnh, in response/event |
 
 ## Build và chạy
 
-Trên Ubuntu hoặc WSL Ubuntu, cài GCC, Make, Python 3, pkg-config, cJSON, SQLite 3.37 trở lên và OpenSSL libcrypto.
+Trên Ubuntu hoặc WSL Ubuntu:
 
 ```sh
-sudo apt install build-essential pkg-config python3 libcjson-dev libsqlite3-dev libssl-dev
+sudo apt install build-essential python3 libsqlite3-dev libssl-dev
 make
 ./bin/quiz_server --host 127.0.0.1 --port 5500
 ```
 
-Mở terminal khác từ thư mục repo và chạy CLI.
+Trên macOS dùng OpenSSL của Homebrew (`brew install openssl`):
+
+```sh
+make CPPFLAGS=-I/opt/homebrew/opt/openssl/include LDFLAGS=-L/opt/homebrew/opt/openssl/lib
+```
+
+Mở terminal khác từ thư mục repo và chạy CLI:
 
 ```sh
 ./bin/quiz_client 127.0.0.1 5500
+> register student_01 matkhau123
+200 OK REGISTERED 1
+> login student_01 matkhau123
+200 OK LOGGED_IN 1 student_01
+> logout
+200 OK LOGGED_OUT
+> quit
+200 OK BYE
 ```
 
-Gõ `register student_01`, nhập mật khẩu khi thấy `Password:`, rồi dùng `login student_01` với cùng mật khẩu. CLI ẩn mật khẩu trên terminal. Dùng `logout` để giải phóng phiên và `quit` để đóng kết nối. Lệnh `help` liệt kê các thao tác hiện có.
+Gõ `help` để xem danh sách lệnh. Vì giao thức là văn bản, có thể thử trực tiếp bằng `nc 127.0.0.1 5500`.
 
-Server tạo `runtime/quiz.db` và `runtime/server.jsonl` theo mặc định. Dùng `--db` và `--log` để chọn đường dẫn khác. Server áp dụng migration khi khởi động và giữ dữ liệu qua các lần chạy.
+Server tạo `runtime/quiz.db` và `runtime/server.log` theo mặc định. Dùng `--db` và `--log` để chọn đường dẫn khác. Dữ liệu được giữ qua các lần chạy.
 
 ## Kiểm thử
 
@@ -49,4 +76,4 @@ make test-integration
 make test-sanitize
 ```
 
-`make test` kiểm tra framing, giao thức, transaction SQLite và deadline phiên. `make test-integration` chạy server và CLI qua TCP localhost, dùng DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.
+`make test` chạy unit test C cho tách dòng, mật khẩu và SQLite. `make test-integration` chạy server và CLI qua TCP localhost với DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.
