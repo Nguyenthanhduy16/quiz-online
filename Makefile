@@ -69,3 +69,14 @@ test-sanitize:
 	    LDFLAGS='-fsanitize=address,undefined -no-pie' test test-integration
 
 -include $(COMMON_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) $(TEST_OBJS:.o=.d)
+
+$(BUILD_DIR)/tests/unit/test_line_buffer: $(BUILD_DIR)/tests/unit/test_line_buffer.o $(BUILD_DIR)/src/common/common.o
+	$(CC) $(LDFLAGS) $^ -o $@
+
+.PHONY: test-line-buffer
+test-line-buffer: $(BUILD_DIR)/tests/unit/test_line_buffer
+	$<
+
+test: test-line-buffer
+
+-include $(BUILD_DIR)/tests/unit/test_line_buffer.d $(BUILD_DIR)/src/common/common.d
