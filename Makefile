@@ -80,3 +80,14 @@ test-line-buffer: $(BUILD_DIR)/tests/unit/test_line_buffer
 test: test-line-buffer
 
 -include $(BUILD_DIR)/tests/unit/test_line_buffer.d $(BUILD_DIR)/src/common/common.d
+
+$(BUILD_DIR)/tests/unit/test_db: $(BUILD_DIR)/tests/unit/test_db.o $(BUILD_DIR)/src/server/db.o $(BUILD_DIR)/src/common/common.o
+	$(CC) $(LDFLAGS) $^ $(SQLITE_LIBS) -o $@
+
+.PHONY: test-db
+test-db: $(BUILD_DIR)/tests/unit/test_db
+	$<
+
+test: test-db
+
+-include $(BUILD_DIR)/tests/unit/test_db.d $(BUILD_DIR)/src/server/db.d
