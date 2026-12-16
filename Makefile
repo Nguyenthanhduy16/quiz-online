@@ -38,7 +38,7 @@ $(BUILD_DIR)/tests/unit/test_db: $(BUILD_DIR)/tests/unit/test_db.o $(BUILD_DIR)/
 	$(CC) $(LDFLAGS) $^ -lsqlite3 -o $@
 
 $(BUILD_DIR)/tests/unit/test_questions: $(BUILD_DIR)/tests/unit/test_questions.o $(BUILD_DIR)/src/server/questions.o
-	$(CC) $(LDFLAGS) $^ -lcrypto -o $@
+	$(CC) $(LDFLAGS) $^ -o $@
 
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done

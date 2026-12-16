@@ -62,13 +62,15 @@ static void test_questions(sqlite3 *db, int user_id)
                          " WHERE id = 2 AND text = 'Câu hỏi 2' AND correct_choice = 'D'") == 1);
     CHECK(sqlite3_get_autocommit(db));   // không để transaction treo
 
-    int *ids = NULL;
-    int count = 0;
+    // QB-04: chỉ lấy câu đang hoạt động, thứ tự có thể thay đổi.
+    int ids[3] = {0};
     CHECK(sqlite3_exec(db, "UPDATE questions SET active = 0 WHERE id = 3", NULL, NULL, NULL) ==
           SQLITE_OK);
-    CHECK(db_active_question_ids(db, &ids, &count) == DB_OK);
-    CHECK(count == 2 && ids[0] == 1 && ids[1] == 2);
-    free(ids);
+    CHECK(db_pick_questions(db, ids, 2) == DB_OK);
+    CHECK((ids[0] == 1 && ids[1] == 2) || (ids[0] == 2 && ids[1] == 1));
+    CHECK(db_pick_questions(db, ids, 3) == DB_NOT_FOUND);
+    CHECK(db_pick_questions(db, ids, 0) == DB_OK);
+    CHECK(db_pick_questions(db, ids, -1) == DB_ERROR);
 
     // QB-04: snapshot trong cùng transaction với attempt.
     char sql[256];

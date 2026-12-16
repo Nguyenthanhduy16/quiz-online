@@ -16,7 +16,6 @@ erDiagram
     USERS ||--o{ ROOMS : owns
     USERS ||--o{ ROOM_MEMBERS : joins
     ROOMS ||--o{ ROOM_MEMBERS : contains
-    ROOMS ||--o{ ROOM_QUESTIONS : snapshots
     USERS ||--o{ ATTEMPTS : takes
     ROOMS o|--o{ ATTEMPTS : creates
     ATTEMPTS ||--|{ ATTEMPT_QUESTIONS : snapshots
@@ -80,18 +79,6 @@ Index: `(state, id)`, `(owner_id, state)`. WAITING phải có các thời điể
 
 PRIMARY KEY `(room_id, user_id)`; index `user_id`. LEAVE chỉ xóa dòng khi WAITING. Sau start, giữ danh sách làm lịch sử; không xóa khi logout. Chủ phòng không có dòng membership trong phòng mình.
 
-### room_questions
-
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| room_id | INTEGER FK rooms.id |
-| question_id | INTEGER, ID công khai của câu trong bộ đề này |
-| ordinal | INTEGER từ 1 đến question_count |
-| source_question_id | INTEGER, nguồn ngân hàng tại lúc start |
-| text / option_a / option_b / option_c / option_d / correct_choice | Snapshot đầy đủ, cùng giới hạn questions |
-
-PRIMARY KEY `(room_id, question_id)`; UNIQUE `(room_id, ordinal)`. Không thay đổi sau start. `question_id` v1 dùng ID nguồn đã chọn, không chọn trùng trong cùng đề.
-
 ### attempts
 
 | Cột | Kiểu và ràng buộc |
@@ -114,10 +101,10 @@ UNIQUE `(room_id, user_id)` đối với bài ROOM, bảo đảm một thí sinh
 | Cột | Kiểu và ràng buộc |
 | --- | --- |
 | attempt_id | INTEGER FK attempts.id |
-| question_id / ordinal / source_question_id | Như room_questions |
+| question_id / ordinal / source_question_id | ID câu, thứ tự từ 1 và ID nguồn tại lúc chọn đề |
 | text / option_a / option_b / option_c / option_d / correct_choice | Snapshot đầy đủ của bài |
 
-PRIMARY KEY `(attempt_id, question_id)`; UNIQUE `(attempt_id, ordinal)`. Bài ROOM copy đúng snapshot room_questions; bài PRACTICE tạo snapshot độc lập. Sao chép này đơn giản hóa grading và khôi phục, đổi lại tăng dung lượng trong giới hạn lab.
+PRIMARY KEY `(attempt_id, question_id)`; UNIQUE `(attempt_id, ordinal)`. Khi bắt đầu thi, server chọn một danh sách ID theo thứ tự chung rồi tạo bản sao cho từng bài trong cùng transaction. Bài luyện tập có đề riêng.
 
 ### answers
 
@@ -148,8 +135,8 @@ SQLite CHECK/UNIQUE/FK giữ các ràng buộc cục bộ; điều kiện liên 
 | Thao tác | Trong một transaction | Sau commit |
 | --- | --- | --- |
 | REGISTER | Recheck username, insert salt/hash/params | ACK, log thành công |
-| ROOM_CREATE/JOIN/LEAVE | Recheck hoạt động/trạng thái/capacity, thay đổi dữ liệu | ACK, cập nhật cache, event |
-| ROOM_START | Recheck quyền/WAITING/ngân hàng; chọn đề; tạo room_questions, attempts và attempt_questions cho mọi member; cập nhật RUNNING và thời điểm chung | Thêm timer monotonic, ACK host, gửi đề từng thí sinh |
+| ROOM_CREATE/JOIN/LEAVE | Kiểm tra hoạt động, trạng thái và sức chứa, ghi thay đổi | ACK, event |
+| ROOM_START | Recheck quyền/WAITING/ngân hàng; chọn đề; tạo attempts và attempt_questions từ cùng danh sách ID cho mọi thành viên; cập nhật RUNNING và thời điểm chung | Thêm timer monotonic, ACK host, gửi đề từng thí sinh |
 | PRACTICE_START | Recheck rảnh, chọn và snapshot đề, insert ACTIVE với deadline | Thêm timer, trả đề |
 | ANSWER | Recheck ACTIVE/quyền/deadline, upsert hoặc delete answer | `200 OK SAVED`; không chấm/công bố |
 | SUBMIT | Recheck quyền/deadline/status; tính điểm từ answers đã lưu và snapshot; chuyển SUBMITTED | Dòng FINAL, chỉ kèm điểm khi được công bố |
@@ -157,7 +144,7 @@ SQLite CHECK/UNIQUE/FK giữ các ràng buộc cục bộ; điều kiện liên 
 | Hết giờ phòng | Chấm các bài ACTIVE sang EXPIRED, giữ SUBMITTED, đặt FINISHED/DEADLINE | Event công bố cho toàn bộ phòng |
 | Recovery startup | Các thay đổi ở mục 8 | Nạp lại state chờ/lịch sử, bắt đầu listen |
 
-Cache RAM chỉ cập nhật sau commit; rollback không được để room/attempt ở trạng thái mới trong RAM. Khi lỗi transaction, giữ state cũ và báo lỗi; với finalize deadline phải lên lịch retry có giới hạn, không công bố điểm chưa commit. Trong thời gian retry, handler vẫn từ chối mọi đáp án muộn dựa trên deadline.
+Đọc trạng thái phòng và bài từ SQLite. Chỉ cập nhật hạn giờ trong RAM sau commit. Nếu chấm bài hết giờ thất bại, giữ hạn giờ để thử lại ở vòng kiểm tra sau. Vẫn từ chối đáp án muộn và chỉ công bố điểm đã lưu thành công.
 
 Nếu server commit xong nhưng mất kết nối trước ACK, dữ liệu vẫn có hiệu lực. Client truy vấn trạng thái rồi retry command theo ngữ nghĩa từng op. Chỉ SUBMIT có bảo đảm trả lại cùng kết quả khi gửi lặp.
 
@@ -175,20 +162,20 @@ Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. Tên file m�
 - Đây chỉ là minh họa định dạng; fixture chính thức cần ít nhất 50 câu để demo cấu hình phòng tối đa và 10 câu cho luyện tập mặc định.
 - Import validate toàn bộ file trước transaction; ID trùng, thiếu trường, sai đáp án, sai UTF-8/kích thước thì từ chối cả batch, báo vị trí lỗi.
 - Seed lần đầu bằng thao tác explicit; không upsert đè câu hỏi lịch sử mỗi startup. Sửa ngân hàng không sửa snapshot.
-- Chọn không hoàn lại bằng nguồn ngẫu nhiên phía server; test có thể inject bộ chọn xác định. Không nhận seed hoặc correct_choice từ client.
+- Chọn ngẫu nhiên các ID khác nhau ở phía server. Không nhận seed hoặc correct_choice từ client.
 
 Quy tắc kiểm tra chi tiết (cài trong `src/server/questions.c`):
 
 | Trường | Quy tắc |
 | --- | --- |
-| Cả dòng | Đúng 7 trường. Bỏ `\r` cuối dòng (file CRLF) và BOM UTF-8 ở đầu file. Dòng chỉ có dấu cách/tab cũng coi là dòng trống |
+| Cả dòng | Đúng 7 trường. Từ chối byte NUL ở bất kỳ vị trí nào trên dòng. Bỏ `\r` cuối dòng (file CRLF) và BOM UTF-8 ở đầu file. Dòng chỉ có dấu cách/tab cũng coi là dòng trống |
 | id | Chỉ gồm chữ số, từ 1 đến 2147483647, không trùng trong file và không trùng câu đã có trong DB |
 | nội dung, A-D | Bỏ dấu cách/tab ở hai đầu; sau đó không rỗng, tối đa 1024 byte (nội dung) hoặc 256 byte (lựa chọn), UTF-8 hợp lệ và không chứa ký tự điều khiển (0x00-0x1F, 0x7F) |
 | đáp án đúng | Đúng một chữ in hoa `A`, `B`, `C` hoặc `D` |
 
 Một file có tối đa 5000 câu. File không có câu nào bị từ chối. Lỗi được báo dạng `line <n>: <lý do>`; lỗi trùng ID với DB báo ID bị trùng. Import chạy trong một transaction `BEGIN IMMEDIATE`: lỗi ở bất kỳ câu nào thì không câu nào được ghi.
 
-Chọn đề: server đọc danh sách ID câu `active = 1`, xáo trộn Fisher-Yates một phần lấy `n` ID đầu, dùng `RAND_bytes` làm nguồn ngẫu nhiên (test truyền hàm sinh số cố định). Snapshot sao chép nội dung từ `questions` vào `attempt_questions` với `question_id = source_question_id = id nguồn` và `ordinal` từ 1; bước này chạy trong transaction của lệnh tạo bài.
+Chọn đề: server chạy `SELECT id FROM questions WHERE active = 1 ORDER BY random() LIMIT ?`. Mỗi ID là khóa chính nên xuất hiện tối đa một lần. Nếu nhận ít hơn số câu yêu cầu, server từ chối tạo bài. Snapshot sao chép nội dung từ `questions` vào `attempt_questions` với `question_id = source_question_id = id nguồn` và `ordinal` từ 1; bước này chạy trong transaction của lệnh tạo bài.
 
 ## 7. Mật khẩu, session và log
 

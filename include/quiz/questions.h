@@ -1,4 +1,4 @@
-// Ngân hàng câu hỏi: đọc/kiểm tra file seed và chọn đề không lặp (docs/04-DU_LIEU.md mục 6).
+// Ngân hàng câu hỏi: đọc/kiểm tra file seed (docs/04-DU_LIEU.md mục 6).
 #ifndef QUIZ_QUESTIONS_H
 #define QUIZ_QUESTIONS_H
 
@@ -24,15 +24,5 @@ int parse_question_line(char *line, question_record *question, const char **erro
 // (người gọi free), *count >= 1. Lỗi: trả về -1, error chứa "line <n>: <lý do>".
 int load_question_file(const char *path, question_record **questions, int *count,
                        char *error, size_t error_size);
-
-// Nguồn số ngẫu nhiên: ghi vào *value, trả về 0 nếu thành công.
-typedef int (*random_source)(unsigned *value);
-
-int secure_random(unsigned *value);   // dùng RAND_bytes của OpenSSL
-
-// Xáo trộn Fisher-Yates một phần: sau khi gọi, ids[0..count-1] là count ID
-// được chọn ngẫu nhiên, không trùng. Trả về -1 nếu count ngoài 0..total
-// hoặc nguồn ngẫu nhiên lỗi.
-int pick_questions(int *ids, int total, int count, random_source next_random);
 
 #endif

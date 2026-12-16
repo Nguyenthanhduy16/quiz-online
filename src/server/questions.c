@@ -1,7 +1,7 @@
 #include "quiz/questions.h"
 
 #include <limits.h>
-#include <openssl/rand.h>
+#include <sys/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,42 +247,5 @@ int load_question_file(const char *path, question_record **questions, int *count
     }
     *questions = list;
     *count = used;
-    return 0;
-}
-
-int secure_random(unsigned *value)
-{
-    return RAND_bytes((unsigned char *)value, (int)sizeof(*value)) == 1 ? 0 : -1;
-}
-
-// Số ngẫu nhiên đều trong 0..n-1: loại các giá trị ở đoạn cuối không chia hết cho n.
-static int random_below(unsigned n, random_source next_random, unsigned *result)
-{
-    unsigned limit = UINT_MAX - UINT_MAX % n;
-    unsigned value;
-    do {
-        if (next_random(&value) != 0) {
-            return -1;
-        }
-    } while (value >= limit);
-    *result = value % n;
-    return 0;
-}
-
-int pick_questions(int *ids, int total, int count, random_source next_random)
-{
-    if (count < 0 || count > total) {
-        return -1;
-    }
-    for (int i = 0; i < count; i++) {
-        unsigned offset;
-        if (random_below((unsigned)(total - i), next_random, &offset) != 0) {
-            return -1;
-        }
-        int j = i + (int)offset;   // chọn một ID trong phần chưa chọn ids[i..total-1]
-        int tmp = ids[i];
-        ids[i] = ids[j];
-        ids[j] = tmp;
-    }
     return 0;
 }

@@ -1,4 +1,4 @@
-// Unit test cho questions.c: kiểm tra dòng seed, đọc file và chọn đề không lặp (QB-01, QB-02, QB-04).
+// Unit test cho questions.c: kiểm tra dòng seed và đọc file (QB-01, QB-02).
 #include "quiz/questions.h"
 
 #include <stdio.h>
@@ -196,82 +196,6 @@ static void test_sample_file(void)
     free(questions);
 }
 
-// Bộ sinh số cố định: trả lần lượt các giá trị trong sequence, hết thì lặp lại.
-static const unsigned *sequence;
-static size_t sequence_len;
-static size_t sequence_pos;
-
-static int fixed_random(unsigned *value)
-{
-    *value = sequence[sequence_pos++ % sequence_len];
-    return 0;
-}
-
-static int failing_random(unsigned *value)
-{
-    (void)value;
-    return -1;
-}
-
-static void test_pick_questions(void)
-{
-    // QB-04: luôn chọn phần tử cuối của phần chưa chọn. Bước 1 đổi 10<->50,
-    // bước 2 lấy 10 (giờ ở cuối), bước 3 lấy 20.
-    static const unsigned last[] = {4, 3, 2};
-    sequence = last;
-    sequence_len = 3;
-    sequence_pos = 0;
-    int ids[] = {10, 20, 30, 40, 50};
-    CHECK(pick_questions(ids, 5, 3, fixed_random) == 0);
-    CHECK(ids[0] == 50 && ids[1] == 10 && ids[2] == 20);
-
-    // Chọn hết: kết quả là một hoán vị, không trùng.
-    static const unsigned values[] = {7, 1, 12345, 0, 99, 3};
-    sequence = values;
-    sequence_len = 6;
-    sequence_pos = 0;
-    int all[10];
-    for (int i = 0; i < 10; i++) {
-        all[i] = i + 1;
-    }
-    CHECK(pick_questions(all, 10, 10, fixed_random) == 0);
-    int seen[11] = {0};
-    for (int i = 0; i < 10; i++) {
-        CHECK(all[i] >= 1 && all[i] <= 10);
-        if (all[i] >= 1 && all[i] <= 10) {
-            seen[all[i]]++;
-        }
-    }
-    for (int i = 1; i <= 10; i++) {
-        CHECK(seen[i] == 1);
-    }
-
-    // Giá trị ở đoạn cuối gây lệch phân phối bị bỏ, lấy giá trị tiếp theo.
-    static const unsigned biased[] = {0xFFFFFFFFu, 1};
-    sequence = biased;
-    sequence_len = 2;
-    sequence_pos = 0;
-    int two[] = {1, 2, 3};
-    CHECK(pick_questions(two, 3, 1, fixed_random) == 0);
-    CHECK(two[0] == 2);
-
-    CHECK(pick_questions(ids, 5, 6, fixed_random) == -1);   // n > số câu
-    CHECK(pick_questions(ids, 5, -1, fixed_random) == -1);
-    CHECK(pick_questions(ids, 5, 0, fixed_random) == 0);
-    CHECK(pick_questions(ids, 5, 2, failing_random) == -1);
-
-    int real[50];
-    for (int i = 0; i < 50; i++) {
-        real[i] = i + 1;
-    }
-    CHECK(pick_questions(real, 50, 10, secure_random) == 0);
-    for (int i = 0; i < 10; i++) {
-        for (int j = i + 1; j < 10; j++) {
-            CHECK(real[i] != real[j]);
-        }
-    }
-}
-
 int main(void)
 {
     test_valid_lines();
@@ -280,7 +204,6 @@ int main(void)
     test_length_limits();
     test_load_file();
     test_sample_file();
-    test_pick_questions();
     if (failures == 0) {
         printf("test_questions: all checks passed\n");
     }

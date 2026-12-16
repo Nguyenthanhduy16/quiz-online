@@ -44,17 +44,6 @@ static const char *SCHEMA =
     "  joined_at_ms INTEGER NOT NULL,"
     "  PRIMARY KEY (room_id, user_id)"
     ");"
-    "CREATE TABLE IF NOT EXISTS room_questions ("
-    "  room_id INTEGER NOT NULL REFERENCES rooms(id),"
-    "  question_id INTEGER NOT NULL,"
-    "  ordinal INTEGER NOT NULL,"
-    "  source_question_id INTEGER NOT NULL,"
-    "  text TEXT NOT NULL,"
-    "  option_a TEXT NOT NULL, option_b TEXT NOT NULL,"
-    "  option_c TEXT NOT NULL, option_d TEXT NOT NULL,"
-    "  correct_choice TEXT NOT NULL,"
-    "  PRIMARY KEY (room_id, question_id)"
-    ");"
     "CREATE TABLE IF NOT EXISTS attempts ("
     "  id INTEGER PRIMARY KEY,"
     "  user_id INTEGER NOT NULL REFERENCES users(id),"
@@ -238,38 +227,25 @@ int db_import_questions(sqlite3 *db, const question_record *questions, int count
     return db_commit(db);
 }
 
-int db_active_question_ids(sqlite3 *db, int **ids, int *count)
+int db_pick_questions(sqlite3 *db, int *ids, int count)
 {
+    const char *sql = "SELECT id FROM questions WHERE active = 1 ORDER BY random() LIMIT ?";
     sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT id FROM questions WHERE active = 1 ORDER BY id",
-                           -1, &stmt, NULL) != SQLITE_OK) {
+    if (count < 0 || sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         return DB_ERROR;
     }
+    sqlite3_bind_int(stmt, 1, count);
 
-    int *list = NULL;
     int used = 0;
-    int capacity = 0;
     int rc;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        if (used == capacity) {
-            int new_capacity = capacity == 0 ? 64 : capacity * 2;
-            int *bigger = realloc(list, (size_t)new_capacity * sizeof(*list));
-            if (bigger == NULL) {
-                break;
-            }
-            list = bigger;
-            capacity = new_capacity;
-        }
-        list[used++] = sqlite3_column_int(stmt, 0);
+        ids[used++] = sqlite3_column_int(stmt, 0);
     }
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) {
-        free(list);
         return DB_ERROR;
     }
-    *ids = list;
-    *count = used;
-    return DB_OK;
+    return used == count ? DB_OK : DB_NOT_FOUND;
 }
 
 int db_snapshot_questions(sqlite3 *db, int attempt_id, const int *ids, int count)

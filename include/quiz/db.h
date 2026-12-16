@@ -34,9 +34,9 @@ void db_rollback(sqlite3 *db);
 int db_import_questions(sqlite3 *db, const question_record *questions, int count,
                         int *duplicate_id);
 
-// ID mọi câu đang dùng (active = 1), tăng dần. *ids là mảng malloc, người gọi free
-// (NULL khi *count = 0).
-int db_active_question_ids(sqlite3 *db, int **ids, int *count);
+// Chọn count câu đang dùng, không lặp. Mảng ids phải có đủ count phần tử.
+// DB_NOT_FOUND nếu ngân hàng không đủ câu.
+int db_pick_questions(sqlite3 *db, int *ids, int count);
 
 // Chép nội dung các câu ids[0..count-1] từ ngân hàng sang attempt_questions,
 // ordinal từ 1. Không tự mở transaction: gọi giữa db_begin và db_commit cùng
