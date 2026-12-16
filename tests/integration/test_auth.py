@@ -7,10 +7,13 @@ import threading
 import test_transport as transport
 
 
-PLANNED_COMMANDS = [
-    "PRACTICE", "ROOM_CREATE 10 300", "ROOM_LIST", "ROOM_JOIN 1", "ROOM_LEAVE 1",
-    "ROOM_START 1", "ANSWER 1 1 A", "SUBMIT 1", "ATTEMPT_LIST", "ATTEMPT_GET 1",
-    "RESULT 1", "ROOM_RESULTS 1",
+# Lệnh bài làm đã cài từ M2; lệnh phòng chờ M3/M4.
+ATTEMPT_COMMANDS = [
+    "PRACTICE", "ANSWER 1 1 A", "SUBMIT 1", "ATTEMPT_LIST", "ATTEMPT_GET 1", "RESULT 1",
+]
+ROOM_COMMANDS = [
+    "ROOM_CREATE 10 300", "ROOM_LIST", "ROOM_JOIN 1", "ROOM_LEAVE 1", "ROOM_START 1",
+    "ROOM_RESULTS 1",
 ]
 
 
@@ -120,12 +123,12 @@ class AuthTests(transport.ServerTestCase):
     def test_guest_is_denied_every_protected_command(self):
         # ACL-01
         client = self.connect()
-        for line in PLANNED_COMMANDS:
+        for line in ATTEMPT_COMMANDS + ROOM_COMMANDS:
             with self.subTest(line=line):
                 self.assertEqual(client.command(line), "401 UNAUTHORIZED AUTH_REQUIRED")
         self.register(client, "henry")
         client.command("LOGIN henry 12345678")
-        for line in PLANNED_COMMANDS:
+        for line in ROOM_COMMANDS:
             with self.subTest(line=line):
                 self.assertEqual(client.command(line), "400 BAD_REQUEST UNKNOWN_COMMAND")
 

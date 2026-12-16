@@ -86,7 +86,15 @@ Quy tắc tham số:
 - Số nguyên (ID, số câu, giây) viết thập phân, không dấu, không có số 0 ở đầu; ngoài miền thì trả `400 BAD_REQUEST INVALID_ARGUMENT`.
 - Thừa hoặc thiếu tham số trả `400 BAD_REQUEST INVALID_ARGUMENT`. Lệnh không tồn tại trả `400 BAD_REQUEST UNKNOWN_COMMAND`.
 
-Trong M1, server mới cài đặt `PING`, `QUIT`, `REGISTER`, `LOGIN`, `LOGOUT`. Các lệnh còn lại trong bảng trả `401 UNAUTHORIZED AUTH_REQUIRED` với khách và `400 BAD_REQUEST UNKNOWN_COMMAND` với người đã đăng nhập cho đến mốc cài đặt tương ứng.
+Từ M2/P2-02, server cài đặt `PING`, `QUIT`, `REGISTER`, `LOGIN`, `LOGOUT`, `PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`. Các lệnh phòng trả `401 UNAUTHORIZED AUTH_REQUIRED` với khách và `400 BAD_REQUEST UNKNOWN_COMMAND` với người đã đăng nhập cho đến M3/M4.
+
+Quy tắc riêng của các lệnh bài làm:
+
+- `PRACTICE` tạo bài 10 câu, 300 giây. Đang có hoạt động chưa kết thúc (ở M2: bài luyện tập ACTIVE) trả `409 CONFLICT ACTIVITY_CONFLICT`; ngân hàng có dưới 10 câu active trả `409 CONFLICT QUESTION_BANK_INSUFFICIENT`. Quá số bài ACTIVE server theo dõi được (2048) trả `503 BUSY LIMIT_EXCEEDED`.
+- Với mọi lệnh có `<attempt_id>`: bài không tồn tại trả `404 NOT_FOUND ATTEMPT_NOT_FOUND`, bài của người khác trả `403 FORBIDDEN NOT_OWNER`.
+- `ANSWER` với `question_id` không thuộc bài trả `400 BAD_REQUEST INVALID_ARGUMENT`. Bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
+- `RESULT` với bài còn ACTIVE trả `409 CONFLICT RESULT_NOT_AVAILABLE`, bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
+- `ATTEMPT_GET` trả khối bài làm cho mọi trạng thái; bài đã kết thúc có `remaining_sec` bằng 0.
 
 ## 4. Dòng dữ liệu trong khối
 

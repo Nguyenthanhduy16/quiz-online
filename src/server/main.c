@@ -157,6 +157,20 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    // Recovery: deadline của bài luyện tập đang làm chỉ có trong RAM, nên sau
+    // restart các bài đó không chấm tiếp được và chuyển sang ABORTED.
+    int aborted = 0;
+    if (db_abort_active_practice(db, &aborted) != DB_OK) {
+        fprintf(stderr, "Recover database %s failed\n", db_path);
+        log_write("WARN", "STORAGE_ERROR", "stage=RECOVERY");
+        sqlite3_close(db);
+        log_close();
+        return 1;
+    }
+    if (aborted > 0) {
+        log_write("INFO", "ATTEMPT_ABORTED", "mode=PRACTICE count=%d reason=SERVER_RESTART", aborted);
+    }
+
     signal(SIGPIPE, SIG_IGN);   // send() vào socket đã đóng trả lỗi EPIPE thay vì giết server
     struct sigaction action;
     memset(&action, 0, sizeof(action));
