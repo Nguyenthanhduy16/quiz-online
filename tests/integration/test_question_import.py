@@ -64,6 +64,8 @@ class QuestionImportTests(unittest.TestCase):
             "extra field": "3|q|a|b|c|d|A|x\n",
             "bad id": "x3|q|a|b|c|d|A\n",
             "duplicate id": "1|q|a|b|c|d|A\n",
+            "NUL after valid answer": "3|q|a|b|c|d|A\x00extra\n",
+            "NUL at start": "\x003|q|a|b|c|d|A\n",
             "bad answer": "3|q|a|b|c|d|E\n",
             "lowercase answer": "3|q|a|b|c|d|a\n",
             "empty field": "3|q||b|c|d|A\n",

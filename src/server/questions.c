@@ -177,8 +177,14 @@ int load_question_file(const char *path, question_record **questions, int *count
     size_t line_size = 0;
     int failed = 0;
 
-    while (getline(&line, &line_size, file) >= 0) {
+    ssize_t length;
+    while ((length = getline(&line, &line_size, file)) >= 0) {
         line_number++;
+        if (memchr(line, '\0', (size_t)length) != NULL) {
+            snprintf(error, error_size, "line %d: unexpected NUL byte", line_number);
+            failed = 1;
+            break;
+        }
         char *text = line;
         if (line_number == 1 && strncmp(text, "\xEF\xBB\xBF", 3) == 0) {
             text += 3;   // BOM UTF-8 do một số trình soạn thảo thêm vào
