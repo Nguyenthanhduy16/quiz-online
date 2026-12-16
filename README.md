@@ -17,7 +17,7 @@
 
 ## Trạng thái hiện tại
 
-M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. Luyện tập bắt đầu ở M2 và thi theo phòng ở M3.
+M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. M2 đang làm: đã có ngân hàng câu hỏi (nạp từ file seed, kiểm tra, chọn đề không lặp); lệnh luyện tập chưa có. Thi theo phòng bắt đầu ở M3.
 
 Đề bài là căn cứ về phạm vi bắt buộc. Khi thay đổi một quyết định thiết kế, cập nhật đặc tả liên quan trước khi sửa mã.
 
@@ -30,7 +30,8 @@ M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phi�
 | `src/server/server.c` | Vòng lặp `poll()`: accept, recv, send, đóng kết nối |
 | `src/server/commands.c` | Tách lệnh và các hàm `handle_<lệnh>` |
 | `src/server/auth.c` | Kiểm tra username/password, băm mật khẩu |
-| `src/server/db.c` | Lược đồ SQLite và câu truy vấn |
+| `src/server/db.c` | Lược đồ SQLite, transaction và câu truy vấn |
+| `src/server/questions.c` | Đọc/kiểm tra file câu hỏi, chọn đề ngẫu nhiên không lặp |
 | `src/server/log.c` | Ghi log mỗi sự kiện một dòng |
 | `src/client/client.c` | CLI: `poll()` bàn phím và socket, gửi lệnh, in response/event |
 
@@ -68,6 +69,15 @@ Gõ `help` để xem danh sách lệnh. Vì giao thức là văn bản, có th�
 
 Server tạo `runtime/quiz.db` và `runtime/server.log` theo mặc định. Dùng `--db` và `--log` để chọn đường dẫn khác. Dữ liệu được giữ qua các lần chạy.
 
+Nạp ngân hàng câu hỏi một lần trước khi chạy server (chế độ offline: kiểm tra cả file, ghi một transaction rồi thoát; không chạy lúc server đang dùng cùng DB):
+
+```sh
+./bin/quiz_server --db ./runtime/quiz.db --import-questions ./data/questions.sample.txt
+Imported 60 questions from ./data/questions.sample.txt
+```
+
+File lỗi hoặc có ID đã nằm trong DB thì không câu nào được ghi; lỗi báo dạng `line <n>: <lý do>`. Định dạng file xem [đặc tả dữ liệu](docs/04-DU_LIEU.md#6-ngân-hàng-câu-hỏi).
+
 ## Kiểm thử
 
 ```sh
@@ -76,4 +86,4 @@ make test-integration
 make test-sanitize
 ```
 
-`make test` chạy unit test C cho tách dòng, mật khẩu và SQLite. `make test-integration` chạy server và CLI qua TCP localhost với DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.
+`make test` chạy unit test C cho tách dòng, mật khẩu, SQLite và ngân hàng câu hỏi. `make test-integration` chạy server và CLI qua TCP localhost với DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.

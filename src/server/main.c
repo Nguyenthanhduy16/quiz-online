@@ -1,7 +1,9 @@
 // Điểm vào của server: đọc tham số, mở log và DB, tạo socket lắng nghe rồi chạy vòng poll.
 // Chạy: ./bin/quiz_server [--host IPv4] [--port PORT] [--db PATH] [--log PATH]
+// Nạp câu hỏi (offline, không listen): ./bin/quiz_server [--db PATH] --import-questions FILE
 #include "quiz/db.h"
 #include "quiz/log.h"
+#include "quiz/questions.h"
 #include "quiz/server.h"
 
 #include <arpa/inet.h>
@@ -24,7 +26,8 @@ static void handle_stop_signal(int signal_number)
 
 static void usage(FILE *stream, const char *program)
 {
-    fprintf(stream, "Usage: %s [--host IPv4] [--port PORT] [--db PATH] [--log PATH]\n", program);
+    fprintf(stream, "Usage: %s [--host IPv4] [--port PORT] [--db PATH] [--log PATH]\n"
+                    "       %s [--db PATH] --import-questions FILE\n", program, program);
 }
 
 // Chuyển chuỗi thành cổng 1-65535, trả về 0 nếu sai.
@@ -36,6 +39,40 @@ static int parse_port(const char *text)
         return 0;
     }
     return (int)value;
+}
+
+// Chế độ --import-questions: kiểm tra cả file trước, rồi ghi một transaction và thoát.
+static int import_questions(const char *db_path, const char *file_path)
+{
+    question_record *questions = NULL;
+    int count = 0;
+    char error[256];
+    if (load_question_file(file_path, &questions, &count, error, sizeof(error)) != 0) {
+        fprintf(stderr, "Import %s: %s\n", file_path, error);
+        return 1;
+    }
+
+    sqlite3 *db = NULL;
+    if (db_open(&db, db_path) != DB_OK) {
+        free(questions);
+        return 1;
+    }
+    int duplicate_id = 0;
+    int result = db_import_questions(db, questions, count, &duplicate_id);
+    sqlite3_close(db);
+    free(questions);
+
+    if (result == DB_DUPLICATE) {
+        fprintf(stderr, "Import %s: id %d already exists in the database, nothing imported\n",
+                file_path, duplicate_id);
+        return 1;
+    }
+    if (result != DB_OK) {
+        fprintf(stderr, "Import %s: database error, nothing imported\n", file_path);
+        return 1;
+    }
+    printf("Imported %d questions from %s\n", count, file_path);
+    return 0;
 }
 
 static int open_listener(const char *host, int port)
@@ -72,6 +109,7 @@ int main(int argc, char *argv[])
     int port = 5500;
     const char *db_path = "runtime/quiz.db";
     const char *log_path = "runtime/server.log";
+    const char *import_path = NULL;
 
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
         usage(stdout, argv[0]);
@@ -90,6 +128,8 @@ int main(int argc, char *argv[])
             db_path = argv[i + 1];
         } else if (strcmp(argv[i], "--log") == 0) {
             log_path = argv[i + 1];
+        } else if (strcmp(argv[i], "--import-questions") == 0) {
+            import_path = argv[i + 1];
         } else {
             usage(stderr, argv[0]);
             return 1;
@@ -101,6 +141,9 @@ int main(int argc, char *argv[])
         mkdir("runtime", 0700) < 0 && errno != EEXIST) {
         perror("Create runtime directory");
         return 1;
+    }
+    if (import_path != NULL) {
+        return import_questions(db_path, import_path);
     }
     if (log_open(log_path) != 0) {
         perror("Open log");

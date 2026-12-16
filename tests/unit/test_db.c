@@ -1,4 +1,5 @@
-// Unit test cho db.c: tạo/tìm tài khoản, username trùng, dữ liệu còn sau khi mở lại (AUTH-01, AUTH-03).
+// Unit test cho db.c: tạo/tìm tài khoản, username trùng, dữ liệu còn sau khi mở lại (AUTH-01, AUTH-03);
+// import ngân hàng câu hỏi và snapshot đề (QB-01, QB-03, QB-04, DATA-05).
 #include "quiz/db.h"
 
 #include <stdio.h>
@@ -16,6 +17,93 @@ static int failures = 0;
             failures++;                                                     \
         }                                                                   \
     } while (0)
+
+static question_record make_question(int id, char correct)
+{
+    question_record q;
+    memset(&q, 0, sizeof(q));
+    q.id = id;
+    snprintf(q.text, sizeof(q.text), "Câu hỏi %d", id);
+    for (int k = 0; k < 4; k++) {
+        snprintf(q.options[k], sizeof(q.options[k]), "Lựa chọn %c", 'A' + k);
+    }
+    q.correct = correct;
+    return q;
+}
+
+static int count_rows(sqlite3 *db, const char *sql)
+{
+    sqlite3_stmt *stmt = NULL;
+    int value = -1;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        value = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return value;
+}
+
+static void test_questions(sqlite3 *db, int user_id)
+{
+    // QB-01: import một lô.
+    question_record batch[3] = {make_question(3, 'A'), make_question(1, 'B'),
+                                make_question(2, 'D')};
+    int duplicate_id = 0;
+    CHECK(db_import_questions(db, batch, 3, &duplicate_id) == DB_OK);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM questions") == 3);
+
+    // QB-03: lô có một ID đã tồn tại bị từ chối cả lô, câu cũ không bị ghi đè.
+    question_record again[2] = {make_question(4, 'A'), make_question(2, 'A')};
+    snprintf(again[1].text, sizeof(again[1].text), "Nội dung mới");
+    CHECK(db_import_questions(db, again, 2, &duplicate_id) == DB_DUPLICATE);
+    CHECK(duplicate_id == 2);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM questions") == 3);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM questions"
+                         " WHERE id = 2 AND text = 'Câu hỏi 2' AND correct_choice = 'D'") == 1);
+    CHECK(sqlite3_get_autocommit(db));   // không để transaction treo
+
+    int *ids = NULL;
+    int count = 0;
+    CHECK(sqlite3_exec(db, "UPDATE questions SET active = 0 WHERE id = 3", NULL, NULL, NULL) ==
+          SQLITE_OK);
+    CHECK(db_active_question_ids(db, &ids, &count) == DB_OK);
+    CHECK(count == 2 && ids[0] == 1 && ids[1] == 2);
+    free(ids);
+
+    // QB-04: snapshot trong cùng transaction với attempt.
+    char sql[256];
+    snprintf(sql, sizeof(sql),
+             "INSERT INTO attempts (id, user_id, mode, status, question_count, started_at_ms,"
+             " ends_at_ms) VALUES (1, %d, 'PRACTICE', 'ACTIVE', 2, 0, 300000)", user_id);
+    int picked[2] = {2, 1};
+    CHECK(db_begin(db) == DB_OK);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(db_snapshot_questions(db, 1, picked, 2) == DB_OK);
+    CHECK(db_commit(db) == DB_OK);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM attempt_questions WHERE attempt_id = 1"
+                         " AND ((question_id = 2 AND ordinal = 1 AND source_question_id = 2"
+                         "       AND correct_choice = 'D' AND text = 'Câu hỏi 2')"
+                         "   OR (question_id = 1 AND ordinal = 2 AND correct_choice = 'B'))") == 2);
+
+    // DATA-05: sửa ngân hàng sau khi snapshot không đổi bài đã tạo.
+    CHECK(sqlite3_exec(db, "UPDATE questions SET text = 'Đã sửa', correct_choice = 'A'"
+                           " WHERE id = 2", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM attempt_questions WHERE attempt_id = 1"
+                         " AND question_id = 2 AND text = 'Câu hỏi 2'"
+                         " AND correct_choice = 'D'") == 1);
+
+    // Câu đã tắt không được snapshot; rollback không để lại dòng dở.
+    snprintf(sql, sizeof(sql),
+             "INSERT INTO attempts (id, user_id, mode, status, question_count, started_at_ms,"
+             " ends_at_ms) VALUES (2, %d, 'PRACTICE', 'ACTIVE', 2, 0, 300000)", user_id);
+    int with_inactive[2] = {1, 3};
+    CHECK(db_begin(db) == DB_OK);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(db_snapshot_questions(db, 2, with_inactive, 2) == DB_NOT_FOUND);
+    db_rollback(db);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM attempts WHERE id = 2") == 0);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM attempt_questions WHERE attempt_id = 2") == 0);
+}
 
 static void remove_database(const char *path)
 {
@@ -65,6 +153,8 @@ int main(void)
     CHECK(user.iterations == 10000);
     CHECK(memcmp(user.salt, salt, SALT_LEN) == 0);
     CHECK(memcmp(user.hash, hash, HASH_LEN) == 0);
+
+    test_questions(db, alice);
     sqlite3_close(db);
 
     remove_database(path);

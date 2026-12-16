@@ -90,7 +90,7 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 
 ## 3. Giao diện build và chạy
 
-M0 đã cung cấp các lệnh build, kiểm thử và chạy server/client bên dưới. Cách cài dependency nằm trong [README](../README.md). Lệnh import dự kiến bổ sung ở M2.
+M0 đã cung cấp các lệnh build, kiểm thử và chạy server/client bên dưới. Cách cài dependency nằm trong [README](../README.md). Lệnh `--import-questions` có từ M2/P2-01.
 
 ```bash
 make
@@ -121,13 +121,13 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
 
-Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M2/P2-01** để nạp và kiểm tra ngân hàng câu hỏi. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
+Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M2/P2-02**: PRACTICE, ATTEMPT_LIST/GET, ANSWER, SUBMIT, RESULT, dùng `pick_questions` và `db_snapshot_questions` của P2-01. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
 
 | Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
 | M0 | Hoàn thành (v2) | Viết lại theo giao thức text theo dòng và một luồng `poll()`. `make test` đạt 3 bộ C; 11 ca tích hợp truyền dòng/I/O đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
 | M1 | Hoàn thành (v2) | Đăng ký, đăng nhập, đăng xuất, một phiên mỗi tài khoản, chặn khách ở mọi lệnh cần đăng nhập. 9 ca tích hợp tài khoản/phiên đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
-| M2 | Chưa bắt đầu | — |
+| M2 | Đang làm: P2-01 xong | Nạp/kiểm tra ngân hàng câu hỏi, fixture 60 câu, chọn đề không lặp, snapshot. Unit test QB-01..04/DATA-05 và 4 ca tích hợp import đạt. Xem [kết quả P2-01](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-01). |
 | M3 | Chưa bắt đầu | — |
 | M4 | Chưa bắt đầu | — |
 | M5 | Chưa bắt đầu | — |

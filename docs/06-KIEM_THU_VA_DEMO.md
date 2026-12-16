@@ -19,6 +19,13 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - `make test-integration` đạt 20 ca. [Bộ truyền dòng](../tests/integration/test_transport.py) gồm hai client độc lập, dòng gửi từng byte, gộp dòng, dòng lỗi/quá dài, gửi thiếu, dòng dở không chặn client khác, client chậm bị đóng, ngắt giữa dòng, giới hạn 128 kết nối và CLI nhận event khi đang chờ bàn phím. [Bộ tài khoản](../tests/integration/test_auth.py) gồm AUTH-01..07, ACL-01, ACL-04, LOG-01/02 và CLI chạy bằng pipe.
 - Chạy cả hai nhóm với UndefinedBehaviorSanitizer: đạt. AddressSanitizer của Apple clang trên máy này dừng ngay khi khởi động (lỗi nội bộ `asan_init_is_running`, trước khi chạy code dự án), nên `make test-sanitize` **chưa được xác nhận**. Cần chạy lại build, `make test-integration` và `make test-sanitize` trên Ubuntu trước nghiệm thu.
 
+### Kết quả M2/P2-01
+
+- Cùng môi trường như M0/M1. Build sạch, không có cảnh báo.
+- `make test` đạt 4 bộ C; bộ mới [ngân hàng câu hỏi](../tests/unit/test_questions.c) kiểm tra dòng hợp lệ/lỗi, biên 1024/256 byte, UTF-8 sai, file mẫu đủ 50 câu và chọn đề bằng bộ sinh số cố định (QB-01, QB-02, QB-04). [Bộ SQLite](../tests/unit/test_db.c) thêm import, ID trùng với DB, snapshot trong transaction, rollback và DATA-05.
+- `make test-integration` đạt 24 ca; 4 ca mới trong [bộ import](../tests/integration/test_question_import.py) (QB-01..03).
+- Cả hai nhóm đạt với UndefinedBehaviorSanitizer. AddressSanitizer vẫn chưa xác nhận được trên máy này (như M0/M1).
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |
@@ -67,6 +74,15 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 | ACL-02 | Student hoặc người ngoài start phòng host | FORBIDDEN; phòng vẫn WAITING |
 | ACL-03 | Đoán attempt_id khác để ATTEMPT_GET/ANSWER/SUBMIT/RESULT | Không đọc/sửa được bài hoặc điểm của người khác |
 | ACL-04 | Thêm tham số thừa (ví dụ user_id) vào lệnh; student gọi ROOM_RESULTS | `400 BAD_REQUEST INVALID_ARGUMENT`; bảng điểm không bị lộ |
+
+### Ngân hàng câu hỏi
+
+| ID | Cách kiểm tra | Kỳ vọng |
+| --- | --- | --- |
+| QB-01 | Import `data/questions.sample.txt` vào DB mới bằng `--import-questions` | Thoát mã 0, đủ số câu của file (ít nhất 50), nội dung UTF-8 giữ nguyên |
+| QB-02 | File có lỗi ở dòng giữa: thiếu/thừa trường, ID sai/trùng, đáp án `E`/`a`, trường rỗng, quá 1024/256 byte, UTF-8 sai, ký tự điều khiển | Thoát mã khác 0, báo `line <n>`, DB không có câu nào của file; biên 1024/256 byte được nhận |
+| QB-03 | Import lại file đã import, hoặc file có ID đã có trong DB | Từ chối cả file, câu cũ không bị ghi đè |
+| QB-04 | Chọn n câu từ ngân hàng bằng bộ sinh số cố định; n lớn hơn số câu; snapshot rồi sửa ngân hàng | Đủ n câu không trùng; n quá lớn bị từ chối; snapshot giữ nội dung và đáp án lúc chọn (DATA-05) |
 
 ### Luyện tập, phòng và thi
 

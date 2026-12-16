@@ -2,6 +2,7 @@
 #include "quiz/common.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Lược đồ đầy đủ theo docs/04-DU_LIEU.md. Chạy mỗi lần khởi động; bảng đã có thì bỏ qua.
@@ -21,7 +22,7 @@ static const char *SCHEMA =
     "  option_a TEXT NOT NULL, option_b TEXT NOT NULL,"
     "  option_c TEXT NOT NULL, option_d TEXT NOT NULL,"
     "  correct_choice TEXT NOT NULL CHECK (correct_choice IN ('A','B','C','D')),"
-    "  active INTEGER NOT NULL DEFAULT 1,"
+    "  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),"
     "  updated_at_ms INTEGER NOT NULL"
     ");"
     "CREATE TABLE IF NOT EXISTS rooms ("
@@ -165,6 +166,135 @@ int db_find_user(sqlite3 *db, const char *username, user_record *user)
         memcpy(user->salt, sqlite3_column_blob(stmt, 3), SALT_LEN);
         memcpy(user->hash, sqlite3_column_blob(stmt, 4), HASH_LEN);
         result = DB_OK;
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+int db_begin(sqlite3 *db)
+{
+    return sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK ? DB_OK : DB_ERROR;
+}
+
+int db_commit(sqlite3 *db)
+{
+    if (sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+        db_rollback(db);
+        return DB_ERROR;
+    }
+    return DB_OK;
+}
+
+void db_rollback(sqlite3 *db)
+{
+    if (!sqlite3_get_autocommit(db)) {   // chỉ rollback khi còn transaction đang mở
+        sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+    }
+}
+
+int db_import_questions(sqlite3 *db, const question_record *questions, int count,
+                        int *duplicate_id)
+{
+    const char *sql =
+        "INSERT INTO questions (id, text, option_a, option_b, option_c, option_d,"
+        " correct_choice, active, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)";
+    sqlite3_stmt *stmt = NULL;
+    if (db_begin(db) != DB_OK) {
+        return DB_ERROR;
+    }
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        db_rollback(db);
+        return DB_ERROR;
+    }
+
+    int result = DB_OK;
+    int64_t now = wall_ms();
+    for (int i = 0; i < count && result == DB_OK; i++) {
+        const question_record *q = &questions[i];
+        char correct[2] = {q->correct, '\0'};
+        sqlite3_bind_int(stmt, 1, q->id);
+        sqlite3_bind_text(stmt, 2, q->text, -1, SQLITE_STATIC);
+        for (int k = 0; k < 4; k++) {
+            sqlite3_bind_text(stmt, 3 + k, q->options[k], -1, SQLITE_STATIC);
+        }
+        sqlite3_bind_text(stmt, 7, correct, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 8, now);
+
+        int rc = sqlite3_step(stmt);
+        if (rc == SQLITE_CONSTRAINT) {
+            *duplicate_id = q->id;   // id là PRIMARY KEY: câu này đã có trong DB
+            result = DB_DUPLICATE;
+        } else if (rc != SQLITE_DONE) {
+            result = DB_ERROR;
+        }
+        sqlite3_reset(stmt);
+    }
+    sqlite3_finalize(stmt);
+
+    if (result != DB_OK) {
+        db_rollback(db);
+        return result;
+    }
+    return db_commit(db);
+}
+
+int db_active_question_ids(sqlite3 *db, int **ids, int *count)
+{
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT id FROM questions WHERE active = 1 ORDER BY id",
+                           -1, &stmt, NULL) != SQLITE_OK) {
+        return DB_ERROR;
+    }
+
+    int *list = NULL;
+    int used = 0;
+    int capacity = 0;
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if (used == capacity) {
+            int new_capacity = capacity == 0 ? 64 : capacity * 2;
+            int *bigger = realloc(list, (size_t)new_capacity * sizeof(*list));
+            if (bigger == NULL) {
+                break;
+            }
+            list = bigger;
+            capacity = new_capacity;
+        }
+        list[used++] = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        free(list);
+        return DB_ERROR;
+    }
+    *ids = list;
+    *count = used;
+    return DB_OK;
+}
+
+int db_snapshot_questions(sqlite3 *db, int attempt_id, const int *ids, int count)
+{
+    const char *sql =
+        "INSERT INTO attempt_questions (attempt_id, question_id, ordinal, source_question_id,"
+        " text, option_a, option_b, option_c, option_d, correct_choice)"
+        " SELECT ?, id, ?, id, text, option_a, option_b, option_c, option_d, correct_choice"
+        " FROM questions WHERE id = ? AND active = 1";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        return DB_ERROR;
+    }
+
+    int result = DB_OK;
+    for (int i = 0; i < count && result == DB_OK; i++) {
+        sqlite3_bind_int(stmt, 1, attempt_id);
+        sqlite3_bind_int(stmt, 2, i + 1);
+        sqlite3_bind_int(stmt, 3, ids[i]);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            result = DB_ERROR;
+        } else if (sqlite3_changes(db) != 1) {
+            result = DB_NOT_FOUND;   // câu đã bị xóa hoặc tắt sau khi chọn
+        }
+        sqlite3_reset(stmt);
     }
     sqlite3_finalize(stmt);
     return result;

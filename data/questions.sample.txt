@@ -1,0 +1,71 @@
+# Ngân hàng câu hỏi mẫu cho Quiz Online (lập trình mạng, IT4062).
+# Định dạng: id|nội dung|A|B|C|D|đáp án đúng  (xem docs/04-DU_LIEU.md mục 6)
+# Nạp vào DB: ./bin/quiz_server --db ./runtime/quiz.db --import-questions ./data/questions.sample.txt
+
+# Socket API
+1|TCP là giao thức hướng dòng hay hướng thông điệp?|Hướng dòng byte|Hướng thông điệp|Chỉ truyền được văn bản|Không cần kết nối|A
+2|UDP có đảm bảo gói tin đến đúng thứ tự không?|Chỉ khi dùng IPv6|Chỉ trong mạng LAN|Có, luôn đúng thứ tự|Không đảm bảo|D
+3|Hàm nào tạo một socket mới trong C?|bind()|listen()|socket()|accept()|C
+4|Hàm nào gắn socket với một địa chỉ IP và cổng cục bộ?|connect()|send()|close()|bind()|D
+5|Hàm listen() dùng để làm gì?|Gửi dữ liệu tới client|Đọc dữ liệu từ socket|Chuyển socket sang trạng thái chờ kết nối|Phân giải tên miền|C
+6|accept() trả về gì khi thành công?|Một socket mới cho kết nối vừa nhận|Số byte đã nhận|Địa chỉ IP của server|Luôn trả về 0|A
+7|Phía client TCP gọi hàm nào để thiết lập kết nối tới server?|listen()|accept()|bind()|connect()|D
+8|Hàm htons() dùng để làm gì?|Đổi số 16 bit từ thứ tự byte của máy sang thứ tự byte mạng|Đổi tên miền sang địa chỉ IP|Đổi chuỗi sang số nguyên|Đổi địa chỉ IPv4 sang IPv6|A
+9|Thứ tự byte mạng (network byte order) là gì?|Little-endian|Big-endian|Tùy hệ điều hành|Tùy card mạng|B
+10|Hàm inet_pton() làm gì?|Chuyển địa chỉ IP dạng chuỗi sang dạng nhị phân|Chuyển địa chỉ nhị phân sang chuỗi|Phân giải tên miền|Mở kết nối TCP|A
+11|recv() trên socket TCP trả về 0 có nghĩa là gì?|Có lỗi xảy ra|Bộ đệm nhận đầy|Cần gọi lại ngay|Bên kia đã đóng kết nối một cách bình thường|D
+12|Một lần gọi recv() trên socket TCP có thể nhận được gì?|Một phần thông điệp hoặc nhiều thông điệp gộp lại|Luôn đúng một thông điệp bên kia gửi|Chỉ một byte|Luôn đúng 512 byte|A
+13|send() trên socket nonblocking trả về số nhỏ hơn độ dài yêu cầu thì cần làm gì?|Bỏ phần còn lại|Đóng kết nối ngay|Giữ phần chưa gửi và gửi tiếp khi socket ghi được|Gửi lại toàn bộ từ đầu|C
+14|errno EAGAIN hoặc EWOULDBLOCK trên socket nonblocking cho biết điều gì?|Kết nối bị reset|Địa chỉ đã được dùng|Thao tác sẽ phải chờ, hãy thử lại sau|Hết bộ nhớ|C
+15|Hàm nào đặt socket sang chế độ nonblocking trên Linux?|fcntl() với O_NONBLOCK|ioctl() với SIOCGIFADDR|setsockopt() với SO_REUSEADDR|shutdown() với SHUT_RD|A
+16|Tùy chọn SO_REUSEADDR thường dùng để làm gì?|Tăng kích thước bộ đệm gửi|Bật mã hóa|Cho phép gửi broadcast|Cho phép bind lại cổng khi kết nối cũ còn ở TIME_WAIT|D
+17|Hàm getaddrinfo() dùng để làm gì?|Phân giải tên máy và dịch vụ thành danh sách địa chỉ socket|Lấy địa chỉ MAC|Đọc file cấu hình mạng|Tạo tiến trình con|A
+18|shutdown(fd, SHUT_WR) có tác dụng gì?|Đóng hẳn socket và giải phóng descriptor|Xóa bộ đệm nhận|Chặn mọi tín hiệu|Báo cho bên kia hết dữ liệu gửi nhưng vẫn đọc được|D
+19|Khi gửi dữ liệu vào socket mà bên kia đã đóng, tiến trình có thể nhận tín hiệu nào?|SIGINT|SIGCHLD|SIGALRM|SIGPIPE|D
+
+# Vào/ra đa kênh và tiến trình
+20|Ưu điểm của poll() so với select() là gì?|poll() nhanh hơn trong mọi trường hợp|poll() không bị giới hạn bởi FD_SETSIZE|poll() chỉ dùng được với UDP|poll() không cần timeout|B
+21|Trong struct pollfd, trường nào chứa sự kiện đã xảy ra sau khi poll() trả về?|fd|events|revents|timeout|C
+22|Sự kiện POLLOUT cho biết điều gì?|Socket có thể ghi mà không bị chặn|Có dữ liệu để đọc|Kết nối bị lỗi|Socket đã đóng|A
+23|Mô hình nào dùng một luồng duy nhất để phục vụ nhiều client?|Mỗi client một tiến trình|Mỗi client một luồng|Vào/ra đa kênh với select() hoặc poll()|Thread pool|C
+24|Hàm fork() trả về giá trị nào trong tiến trình con?|PID của tiến trình cha|-1|PID của tiến trình con|0|D
+25|Trong server dùng fork(), vì sao tiến trình cha nên đóng socket kết nối sau khi fork?|Để giải phóng descriptor; tiến trình con vẫn giữ bản sao riêng|Để tiến trình con không nhận được dữ liệu|Vì accept() yêu cầu như vậy|Để gửi FIN ngay cho client|A
+26|Tiến trình zombie xuất hiện khi nào?|Tiến trình cha kết thúc trước con|Tiến trình con kết thúc nhưng cha chưa gọi wait()|Tiến trình dùng quá nhiều CPU|Tiến trình bị kill -9|B
+27|Khi nhiều luồng cùng sửa một biến dùng chung, cần dùng gì để tránh race condition?|Socket|Pipe một chiều|Mutex|Tín hiệu SIGUSR1|C
+28|Đồng hồ nào phù hợp để đo thời gian làm bài trên server?|CLOCK_REALTIME|CLOCK_MONOTONIC|Giờ do client gửi|Giờ của DNS server|B
+29|Vì sao không nên dùng đồng hồ của client để xác định hết giờ?|Client không có đồng hồ|Đồng hồ client luôn chậm|TCP không truyền được số|Client có thể chỉnh giờ hoặc gửi giá trị giả|D
+
+# Giao thức và mạng
+30|Bắt tay ba bước của TCP gồm các gói nào?|SYN, SYN-ACK, ACK|SYN, ACK, FIN|FIN, ACK, RST|ACK, SYN, RST|A
+31|Trạng thái TIME_WAIT xuất hiện ở phía nào?|Chỉ phía server|Phía đóng kết nối trước|Phía đóng kết nối sau|Chỉ phía client|B
+32|Cổng mặc định của HTTP là bao nhiêu?|21|25|80|443|C
+33|Cổng mặc định của HTTPS là bao nhiêu?|22|80|443|8080|C
+34|Cổng mặc định của SSH là bao nhiêu?|21|22|23|25|B
+35|DNS chủ yếu dùng giao thức tầng giao vận nào cho truy vấn thông thường?|UDP|TCP|ICMP|ARP|A
+36|Giao thức nào ánh xạ địa chỉ IPv4 sang địa chỉ MAC trong mạng LAN?|DNS|DHCP|ICMP|ARP|D
+37|Lệnh ping dùng giao thức nào?|TCP|UDP|ICMP|HTTP|C
+38|Giao thức nào cấp phát địa chỉ IP động cho máy trong mạng?|DHCP|DNS|ARP|FTP|A
+39|Địa chỉ 127.0.0.1 là gì?|Địa chỉ broadcast|Địa chỉ của gateway|Địa chỉ loopback|Địa chỉ multicast|C
+40|Địa chỉ IPv4 dài bao nhiêu bit?|16|32|64|128|B
+41|Địa chỉ IPv6 dài bao nhiêu bit?|32|64|128|256|C
+42|Mặt nạ /24 tương ứng với mặt nạ nào?|255.0.0.0|255.255.0.0|255.255.255.0|255.255.255.255|C
+43|Dải nào sau đây là địa chỉ IPv4 riêng (private)?|8.8.8.0/24|1.1.1.0/24|203.0.113.0/24|192.168.0.0/16|D
+44|Tầng nào trong mô hình OSI chịu trách nhiệm định tuyến gói tin?|Tầng mạng|Tầng liên kết dữ liệu|Tầng giao vận|Tầng phiên|A
+45|TCP và UDP thuộc tầng nào trong mô hình TCP/IP?|Tầng ứng dụng|Tầng Internet|Tầng giao vận|Tầng truy cập mạng|C
+46|Kích thước tối đa của một datagram UDP theo trường độ dài 16 bit (tính cả header UDP) là bao nhiêu?|512 byte|1500 byte|65535 byte|4 GB|C
+47|MTU phổ biến của Ethernet là bao nhiêu byte?|576|1500|9000|65535|B
+48|Trường TTL trong header IP dùng để làm gì?|Mã hóa gói tin|Đánh số thứ tự byte|Giới hạn số chặng gói tin được đi qua|Chọn cổng đích|C
+49|Cơ chế nào của TCP tránh việc bên gửi làm tràn bộ đệm của bên nhận?|Checksum|Điều khiển luồng bằng cửa sổ trượt|Bắt tay ba bước|Cờ URG|B
+
+# Thiết kế ứng dụng
+50|Giao thức truyền dòng văn bản thường đánh dấu hết thông điệp bằng gì?|Ký tự xuống dòng|Đóng kết nối sau mỗi thông điệp|Byte 0xFF|Không cần đánh dấu|A
+51|Cách đóng khung thông điệp bằng tiền tố độ dài có ưu điểm gì?|Không cần đọc độ dài|Nội dung có thể chứa bất kỳ byte nào|Không cần bộ đệm nhận|Chỉ dùng được với UDP|B
+52|Vì sao server không nên tin user_id do client gửi lên?|user_id quá dài|SQLite không hỗ trợ số nguyên|user_id luôn bằng 0|Client có thể giả mạo; server phải lấy định danh từ phiên đã xác thực|D
+53|Vì sao nên lưu mật khẩu dưới dạng hash có salt?|Để đăng nhập nhanh hơn|Để mật khẩu ngắn hơn|Để kẻ lấy được DB không đọc ngay được mật khẩu và khó dùng bảng tra sẵn|Để gửi mật khẩu qua mạng an toàn|C
+54|PBKDF2 lặp hàm băm nhiều lần nhằm mục đích gì?|Làm chậm việc đoán mật khẩu hàng loạt|Làm giảm kích thước hash|Mã hóa được hai chiều|Tránh trùng username|A
+55|Prepared statement với tham số bind giúp phòng chống lỗi nào?|Tràn bộ đệm stack|SQL injection|Deadlock|Rò rỉ file descriptor|B
+56|Transaction trong cơ sở dữ liệu đảm bảo điều gì?|Truy vấn luôn nhanh hơn|Mọi thay đổi trong đó được ghi hết hoặc không ghi gì|Không cần khóa|Dữ liệu được nén|B
+57|Lệnh nào trên Linux liệt kê các socket TCP đang lắng nghe?|ls -l|chmod 600|ss -ltn|ps -ef|C
+58|Công cụ nc (netcat) thường dùng để làm gì khi phát triển ứng dụng mạng?|Biên dịch mã C|Quản lý gói phần mềm|Định dạng ổ đĩa|Mở kết nối TCP hoặc UDP thủ công để gửi và nhận dữ liệu|D
+59|Wireshark là công cụ gì?|Công cụ bắt và phân tích gói tin|Trình biên dịch|Hệ quản trị cơ sở dữ liệu|Trình soạn thảo văn bản|A
+60|UTF-8 mã hóa ký tự tiếng Việt "ệ" (U+1EC7) bằng bao nhiêu byte?|1|2|3|4|C

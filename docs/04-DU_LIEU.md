@@ -177,6 +177,19 @@ Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. Tên file m�
 - Seed lần đầu bằng thao tác explicit; không upsert đè câu hỏi lịch sử mỗi startup. Sửa ngân hàng không sửa snapshot.
 - Chọn không hoàn lại bằng nguồn ngẫu nhiên phía server; test có thể inject bộ chọn xác định. Không nhận seed hoặc correct_choice từ client.
 
+Quy tắc kiểm tra chi tiết (cài trong `src/server/questions.c`):
+
+| Trường | Quy tắc |
+| --- | --- |
+| Cả dòng | Đúng 7 trường. Bỏ `\r` cuối dòng (file CRLF) và BOM UTF-8 ở đầu file. Dòng chỉ có dấu cách/tab cũng coi là dòng trống |
+| id | Chỉ gồm chữ số, từ 1 đến 2147483647, không trùng trong file và không trùng câu đã có trong DB |
+| nội dung, A-D | Bỏ dấu cách/tab ở hai đầu; sau đó không rỗng, tối đa 1024 byte (nội dung) hoặc 256 byte (lựa chọn), UTF-8 hợp lệ và không chứa ký tự điều khiển (0x00-0x1F, 0x7F) |
+| đáp án đúng | Đúng một chữ in hoa `A`, `B`, `C` hoặc `D` |
+
+Một file có tối đa 5000 câu. File không có câu nào bị từ chối. Lỗi được báo dạng `line <n>: <lý do>`; lỗi trùng ID với DB báo ID bị trùng. Import chạy trong một transaction `BEGIN IMMEDIATE`: lỗi ở bất kỳ câu nào thì không câu nào được ghi.
+
+Chọn đề: server đọc danh sách ID câu `active = 1`, xáo trộn Fisher-Yates một phần lấy `n` ID đầu, dùng `RAND_bytes` làm nguồn ngẫu nhiên (test truyền hàm sinh số cố định). Snapshot sao chép nội dung từ `questions` vào `attempt_questions` với `question_id = source_question_id = id nguồn` và `ordinal` từ 1; bước này chạy trong transaction của lệnh tạo bài.
+
 ## 7. Mật khẩu, session và log
 
 ### Mật khẩu

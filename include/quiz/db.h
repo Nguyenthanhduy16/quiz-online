@@ -3,6 +3,7 @@
 #define QUIZ_DB_H
 
 #include "quiz/auth.h"
+#include "quiz/questions.h"
 
 #include <sqlite3.h>
 
@@ -22,5 +23,24 @@ int db_open(sqlite3 **db, const char *path);
 int db_create_user(sqlite3 *db, const char *username, const unsigned char salt[SALT_LEN],
                    const unsigned char hash[HASH_LEN], int iterations, int *user_id);
 int db_find_user(sqlite3 *db, const char *username, user_record *user);
+
+// Transaction: BEGIN IMMEDIATE giữ khóa ghi ngay từ đầu.
+int db_begin(sqlite3 *db);
+int db_commit(sqlite3 *db);   // lỗi thì tự rollback
+void db_rollback(sqlite3 *db);
+
+// Thêm cả lô câu hỏi trong một transaction. ID đã có trong DB thì trả về
+// DB_DUPLICATE, ghi ID đó vào *duplicate_id và không thêm câu nào.
+int db_import_questions(sqlite3 *db, const question_record *questions, int count,
+                        int *duplicate_id);
+
+// ID mọi câu đang dùng (active = 1), tăng dần. *ids là mảng malloc, người gọi free
+// (NULL khi *count = 0).
+int db_active_question_ids(sqlite3 *db, int **ids, int *count);
+
+// Chép nội dung các câu ids[0..count-1] từ ngân hàng sang attempt_questions,
+// ordinal từ 1. Không tự mở transaction: gọi giữa db_begin và db_commit cùng
+// với việc tạo attempt. Câu không còn active thì trả về DB_NOT_FOUND.
+int db_snapshot_questions(sqlite3 *db, int attempt_id, const int *ids, int count);
 
 #endif
