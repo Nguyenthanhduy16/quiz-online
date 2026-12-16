@@ -1,5 +1,6 @@
 // Unit test cho db.c: tạo/tìm tài khoản, username trùng, dữ liệu còn sau khi mở lại (AUTH-01, AUTH-03);
-// import ngân hàng câu hỏi và snapshot đề (QB-01, QB-03, QB-04, DATA-05).
+// import ngân hàng câu hỏi và snapshot đề (QB-01, QB-03, QB-04, DATA-05);
+// bài luyện tập: tạo, lưu đáp án, chấm, nộp lặp, recovery (PRA-02, SUB-01..03, DATA-02).
 #include "quiz/db.h"
 
 #include <stdio.h>
@@ -94,10 +95,11 @@ static void test_questions(sqlite3 *db, int user_id)
                          " AND question_id = 2 AND text = 'Câu hỏi 2'"
                          " AND correct_choice = 'D'") == 1);
 
-    // Câu đã tắt không được snapshot; rollback không để lại dòng dở.
+    // Câu đã tắt không được snapshot; rollback không để lại dòng dở. (Bài này không
+    // ACTIVE vì alice đã có một bài luyện tập ACTIVE, index one_active_practice chặn.)
     snprintf(sql, sizeof(sql),
              "INSERT INTO attempts (id, user_id, mode, status, question_count, started_at_ms,"
-             " ends_at_ms) VALUES (2, %d, 'PRACTICE', 'ACTIVE', 2, 0, 300000)", user_id);
+             " ends_at_ms) VALUES (2, %d, 'PRACTICE', 'EXPIRED', 2, 0, 300000)", user_id);
     int with_inactive[2] = {1, 3};
     CHECK(db_begin(db) == DB_OK);
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
@@ -105,6 +107,95 @@ static void test_questions(sqlite3 *db, int user_id)
     db_rollback(db);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM attempts WHERE id = 2") == 0);
     CHECK(count_rows(db, "SELECT COUNT(*) FROM attempt_questions WHERE attempt_id = 2") == 0);
+}
+
+static void test_practice(sqlite3 *db, int user_id)
+{
+    // Ngân hàng 10 câu 101..110, đáp án đúng đều là C.
+    question_record bank[10];
+    int ids[10];
+    for (int i = 0; i < 10; i++) {
+        bank[i] = make_question(101 + i, 'C');
+        ids[i] = 101 + i;
+    }
+    int duplicate_id = 0;
+    CHECK(db_import_questions(db, bank, 10, &duplicate_id) == DB_OK);
+
+    int attempt_id = 0;
+    int other_id = 0;
+    CHECK(db_create_practice(db, user_id, ids, 10, 300, &attempt_id) == DB_OK);
+    CHECK(attempt_id > 0);
+    // Một hoạt động chưa kết thúc mỗi user; không để transaction treo khi bị từ chối.
+    CHECK(db_create_practice(db, user_id, ids, 10, 300, &other_id) == DB_DUPLICATE);
+    CHECK(sqlite3_get_autocommit(db));
+
+    attempt_record attempt;
+    CHECK(db_get_attempt(db, attempt_id, &attempt) == DB_OK);
+    CHECK(attempt.user_id == user_id && strcmp(attempt.mode, "PRACTICE") == 0);
+    CHECK(attempt.room_id == 0 && strcmp(attempt.status, "ACTIVE") == 0);
+    CHECK(attempt.question_count == 10 && attempt.correct_count == -1);
+    CHECK(db_get_attempt(db, 999999, &attempt) == DB_NOT_FOUND);
+
+    // SUB-01: lưu, đổi, xóa đáp án; câu không thuộc bài bị từ chối.
+    CHECK(db_save_answer(db, attempt_id, 101, 'B') == DB_OK);
+    CHECK(db_save_answer(db, attempt_id, 101, 'C') == DB_OK);
+    for (int id = 102; id <= 106; id++) {
+        CHECK(db_save_answer(db, attempt_id, id, 'C') == DB_OK);
+    }
+    CHECK(db_save_answer(db, attempt_id, 107, 'A') == DB_OK);
+    CHECK(db_save_answer(db, attempt_id, 108, 'D') == DB_OK);
+    CHECK(db_save_answer(db, attempt_id, 109, 'C') == DB_OK);
+    CHECK(db_save_answer(db, attempt_id, 109, '-') == DB_OK);   // xóa: tính là trống
+    CHECK(db_save_answer(db, attempt_id, 110, '-') == DB_OK);   // xóa câu chưa chọn cũng được
+    CHECK(db_save_answer(db, attempt_id, 999, 'A') == DB_NOT_FOUND);
+    CHECK(db_save_answer(db, attempt_id, 1, 'A') == DB_NOT_FOUND);   // có trong ngân hàng, không thuộc bài
+
+    attempt_question *questions = NULL;
+    int count = 0;
+    CHECK(db_attempt_questions(db, attempt_id, &questions, &count) == DB_OK);
+    CHECK(count == 10);
+    if (count == 10) {
+        CHECK(questions[0].question_id == 101 && questions[0].saved == 'C');
+        CHECK(questions[6].question_id == 107 && questions[6].saved == 'A');
+        CHECK(questions[8].saved == '-' && questions[9].saved == '-');
+        CHECK(strcmp(questions[0].text, "Câu hỏi 101") == 0);
+        CHECK(strcmp(questions[0].options[3], "Lựa chọn D") == 0);
+    }
+    free(questions);
+
+    // PRA-02: 6 đúng, 2 sai, 2 trống.
+    int correct = -1;
+    CHECK(db_finalize_attempt(db, attempt_id, "SUBMITTED", &correct) == DB_OK);
+    CHECK(correct == 6);
+    // SUB-03: chốt lần hai không chấm lại.
+    CHECK(db_save_answer(db, attempt_id, 110, 'C') == DB_OK);   // handler chặn việc này; DB chỉ chấm một lần
+    CHECK(db_finalize_attempt(db, attempt_id, "EXPIRED", &correct) == DB_NOT_FOUND);
+    CHECK(sqlite3_get_autocommit(db));
+    CHECK(db_get_attempt(db, attempt_id, &attempt) == DB_OK);
+    CHECK(strcmp(attempt.status, "SUBMITTED") == 0 && attempt.correct_count == 6);
+
+    // Bài đã kết thúc: được tạo bài mới.
+    int second_id = 0;
+    CHECK(db_create_practice(db, user_id, ids, 10, 300, &second_id) == DB_OK);
+    CHECK(second_id > attempt_id);
+
+    attempt_record list[50];
+    CHECK(db_list_attempts(db, user_id, list, 50, &count) == DB_OK);
+    CHECK(count == 2 && list[0].id == second_id && list[1].id == attempt_id);
+    CHECK(db_list_attempts(db, user_id, list, 1, &count) == DB_OK);
+    CHECK(count == 1 && list[0].id == second_id);
+
+    // DATA-02: recovery chuyển practice ACTIVE (bài 1 của alice và bài mới) sang ABORTED.
+    int aborted = 0;
+    CHECK(db_abort_active_practice(db, &aborted) == DB_OK);
+    CHECK(aborted == 2);
+    CHECK(db_get_attempt(db, second_id, &attempt) == DB_OK);
+    CHECK(strcmp(attempt.status, "ABORTED") == 0 && attempt.correct_count == -1);
+    CHECK(db_get_attempt(db, attempt_id, &attempt) == DB_OK);
+    CHECK(strcmp(attempt.status, "SUBMITTED") == 0 && attempt.correct_count == 6);
+    CHECK(count_rows(db, "SELECT COUNT(*) FROM attempts WHERE status = 'ABORTED'"
+                         " AND abort_reason = 'SERVER_RESTART' AND finalized_at_ms IS NOT NULL") == 2);
+    CHECK(db_abort_active_practice(db, &aborted) == DB_OK && aborted == 0);
 }
 
 static void remove_database(const char *path)
@@ -157,6 +248,7 @@ int main(void)
     CHECK(memcmp(user.hash, hash, HASH_LEN) == 0);
 
     test_questions(db, alice);
+    test_practice(db, other);
     sqlite3_close(db);
 
     remove_database(path);
