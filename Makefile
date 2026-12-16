@@ -9,9 +9,9 @@ ALL_CPPFLAGS = -Iinclude -D_POSIX_C_SOURCE=200809L $(CPPFLAGS)
 SERVER_LIBS = -lsqlite3 -lcrypto
 
 COMMON_OBJ = $(BUILD_DIR)/src/common/common.o
-SERVER_OBJS = $(addprefix $(BUILD_DIR)/src/server/,main.o server.o commands.o auth.o db.o log.o questions.o) $(COMMON_OBJ)
+SERVER_OBJS = $(addprefix $(BUILD_DIR)/src/server/,main.o server.o commands.o auth.o db.o log.o questions.o attempts.o) $(COMMON_OBJ)
 CLIENT_OBJS = $(BUILD_DIR)/src/client/client.o $(COMMON_OBJ)
-TESTS = $(addprefix $(BUILD_DIR)/tests/unit/,test_line_buffer test_auth test_db test_questions)
+TESTS = $(addprefix $(BUILD_DIR)/tests/unit/,test_line_buffer test_auth test_db test_questions test_attempts)
 
 .PHONY: all test test-integration test-sanitize clean
 all: $(BIN_DIR)/quiz_server $(BIN_DIR)/quiz_client
@@ -36,6 +36,9 @@ $(BUILD_DIR)/tests/unit/test_auth: $(BUILD_DIR)/tests/unit/test_auth.o $(BUILD_D
 
 $(BUILD_DIR)/tests/unit/test_db: $(BUILD_DIR)/tests/unit/test_db.o $(BUILD_DIR)/src/server/db.o $(COMMON_OBJ)
 	$(CC) $(LDFLAGS) $^ -lsqlite3 -o $@
+
+$(BUILD_DIR)/tests/unit/test_attempts: $(BUILD_DIR)/tests/unit/test_attempts.o $(BUILD_DIR)/src/server/attempts.o
+	$(CC) $(LDFLAGS) $^ -o $@
 
 $(BUILD_DIR)/tests/unit/test_questions: $(BUILD_DIR)/tests/unit/test_questions.o $(BUILD_DIR)/src/server/questions.o
 	$(CC) $(LDFLAGS) $^ -o $@

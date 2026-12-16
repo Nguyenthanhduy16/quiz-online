@@ -2,6 +2,7 @@
 #ifndef QUIZ_SERVER_H
 #define QUIZ_SERVER_H
 
+#include "quiz/attempts.h"
 #include "quiz/common.h"
 
 #include <signal.h>
@@ -27,6 +28,7 @@ typedef struct {
     sqlite3 *db;
     client_t clients[MAX_CLIENTS];
     int next_client_id;
+    timer_list timers;      // deadline monotonic của các bài ACTIVE
 } server_t;
 
 void server_init(server_t *server, sqlite3 *db);
