@@ -46,7 +46,16 @@ $(BUILD_DIR)/tests/unit/test_questions: $(BUILD_DIR)/tests/unit/test_questions.o
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done
 
-test-integration: all
+# PRA-03 dùng cùng mã server, chỉ rút ngắn thời lượng trong lệnh PRACTICE.
+$(BUILD_DIR)/tests/commands_short.o: src/server/commands.c
+	@mkdir -p $(@D)
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -DPRACTICE_DURATION_SEC=2 -MMD -MP -c $< -o $@
+
+$(BIN_DIR)/quiz_server_short: $(filter-out $(BUILD_DIR)/src/server/commands.o,$(SERVER_OBJS)) $(BUILD_DIR)/tests/commands_short.o
+	@mkdir -p $(@D)
+	$(CC) $(LDFLAGS) $^ $(SERVER_LIBS) -o $@
+
+test-integration: all $(BIN_DIR)/quiz_server_short
 	QUIZ_BIN_DIR="$(abspath $(BIN_DIR))" $(PYTHON) -m unittest discover -s tests/integration -v
 
 test-sanitize:
@@ -58,3 +67,4 @@ clean:
 	rm -rf $(BUILD_DIR) $(BIN_DIR)
 
 -include $(SERVER_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) $(TESTS:=.d)
+-include $(BUILD_DIR)/tests/commands_short.d

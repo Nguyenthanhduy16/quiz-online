@@ -1,6 +1,7 @@
 // Vòng lặp chính của server: một luồng, dùng poll() theo dõi listener và mọi client.
 #include "quiz/server.h"
 #include "quiz/commands.h"
+#include "quiz/db.h"
 #include "quiz/log.h"
 
 #include <arpa/inet.h>
@@ -162,6 +163,33 @@ static int write_client(client_t *client)
     return 1;
 }
 
+static void check_deadlines(server_t *server, int64_t now)
+{
+    // Duyệt ngược vì timer_remove đưa phần tử cuối vào chỗ vừa xóa.
+    for (int i = server->timers.count - 1; i >= 0; i--) {
+        attempt_timer timer = server->timers.items[i];
+        if (!deadline_passed(timer.deadline_ms, now)) {
+            continue;
+        }
+
+        int correct = 0;
+        if (db_finalize_attempt(server->db, timer.attempt_id, "EXPIRED", &correct) != DB_OK) {
+            log_write("WARN", "STORAGE_ERROR", "user=%d attempt=%d stage=EXPIRE",
+                      timer.user_id, timer.attempt_id);
+            continue;   // giữ timer để thử lại ở vòng sau
+        }
+        timer_remove(&server->timers, timer.attempt_id);
+        log_write("INFO", "ATTEMPT_EXPIRED", "user=%d attempt=%d correct=%d total=%d",
+                  timer.user_id, timer.attempt_id, correct, PRACTICE_QUESTION_COUNT);
+
+        client_t *client = find_user_client(server, timer.user_id);
+        if (client != NULL && !client->closing) {
+            reply(client, "EVENT RESULT %d EXPIRED %d/%d",
+                  timer.attempt_id, correct, PRACTICE_QUESTION_COUNT);
+        }
+    }
+}
+
 int server_run(server_t *server, int listener, volatile sig_atomic_t *stopping)
 {
     struct pollfd fds[MAX_CLIENTS + 1];
@@ -220,7 +248,10 @@ int server_run(server_t *server, int listener, volatile sig_atomic_t *stopping)
             }
         }
 
-        // 4. Đóng client đọc quá chậm hoặc đã gửi xong trước khi đóng.
+        // 4. Chấm cả khi poll hết thời gian chờ và không có client gửi lệnh.
+        check_deadlines(server, now_ms());
+
+        // 5. Đóng client đọc quá chậm hoặc đã gửi xong trước khi đóng.
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client_t *client = &server->clients[i];
             if (client->fd >= 0 && client->overflow) {
@@ -230,7 +261,7 @@ int server_run(server_t *server, int listener, volatile sig_atomic_t *stopping)
             }
         }
 
-        // 5. Nhận kết nối mới.
+        // 6. Nhận kết nối mới.
         if (fds[0].revents & (POLLERR | POLLNVAL)) {
             log_write("WARN", "LISTENER_ERROR", NULL);
             result = -1;
@@ -239,8 +270,6 @@ int server_run(server_t *server, int listener, volatile sig_atomic_t *stopping)
         if (fds[0].revents & POLLIN) {
             accept_clients(server, listener);
         }
-
-        // 6. (M2/M4) Kiểm tra bài/phòng hết giờ tại đây với now_ms().
     }
 
     for (int i = 0; i < MAX_CLIENTS; i++) {

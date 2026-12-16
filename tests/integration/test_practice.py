@@ -1,7 +1,10 @@
-"""Integration test luyện tập qua TCP (PRA-01/02, SUB-01..03, ACL-03, DATA-02, LOG-01)."""
+"""Integration test luyện tập qua TCP (PRA-01..03, SUB-01..03, ACL-03, DATA-02, LOG-01)."""
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
+import time
 
 import test_transport as transport
 
@@ -214,6 +217,56 @@ class PracticeTests(PracticeTestCase):
         self.stop_server()
         self.assertIn("ATTEMPT_ABORTED mode=PRACTICE count=1 reason=SERVER_RESTART",
                       "\n".join(self.log_lines()))
+
+
+class PracticeExpiryTests(PracticeTestCase):
+    SERVER = transport.BIN / "quiz_server_short"
+
+    def test_idle_and_offline_attempts_expire(self):
+        # PRA-03: cả hai bài phải được chấm dù không có lệnh SUBMIT.
+        alice = self.user("alice")
+        bob = self.user("bob")
+        offline, _, _, _ = self.start_practice(bob)
+        bob.close()
+        started = time.monotonic()
+        attempt, header, _, questions = self.start_practice(alice)
+        self.assertEqual(header, f"200 OK ATTEMPT {attempt} ACTIVE 2 10")
+        for question, choice in zip(questions, "ABA"):
+            self.assertEqual(alice.command(f"ANSWER {attempt} {question} {choice}"),
+                             f"200 OK SAVED {attempt} {question} {choice}")
+
+        # Chỉ đọc socket. Một lệnh gửi ở đây có thể che lỗi timer khi poll im lặng.
+        self.assertEqual(alice.read_line(), f"EVENT RESULT {attempt} EXPIRED 2/10")
+        self.assertGreaterEqual(time.monotonic() - started, 1.99)
+        self.assertEqual(alice.command(f"ANSWER {attempt} {questions[1]} A"),
+                         "409 CONFLICT ATTEMPT_FINALIZED")
+        for _ in range(2):
+            self.assertEqual(alice.command(f"SUBMIT {attempt}"),
+                             f"200 OK FINAL {attempt} EXPIRED 2/10")
+        bob = self.connect()
+        self.assertEqual(bob.command("LOGIN bob 12345678"), "200 OK LOGGED_IN 2 bob")
+        self.assertEqual(bob.command(f"RESULT {offline}"),
+                         f"200 OK RESULT {offline} EXPIRED 0/10")
+        self.assertEqual(sum("ATTEMPT_EXPIRED" in line for line in self.log_lines()), 2)
+
+    def test_expiry_retries_after_storage_error(self):
+        # DATA-04: chặn lần chốt bài, kiểm tra timer còn hiệu lực sau rollback.
+        client = self.user("carol")
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TRIGGER fail_expiry BEFORE UPDATE OF status ON attempts "
+                       "BEGIN SELECT RAISE(ABORT, 'test storage error'); END")
+            attempt, _, _, questions = self.start_practice(client)
+            limit = time.monotonic() + 5
+            while not any("stage=EXPIRE" in line for line in self.log_lines()):
+                if time.monotonic() >= limit:
+                    self.fail("Server chưa thử chốt bài hết giờ")
+                time.sleep(0.05)
+            self.assertEqual(client.command(f"ANSWER {attempt} {questions[0]} A"),
+                             "409 CONFLICT DEADLINE_EXCEEDED")
+            db.execute("DROP TRIGGER fail_expiry")
+        self.assertEqual(client.read_line(), f"EVENT RESULT {attempt} EXPIRED 0/10")
+        self.assertEqual(client.command(f"RESULT {attempt}"),
+                         f"200 OK RESULT {attempt} EXPIRED 0/10")
 
 
 class SmallBankTests(PracticeTestCase):

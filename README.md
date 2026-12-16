@@ -17,7 +17,7 @@
 
 ## Trạng thái hiện tại
 
-M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. M2 đang làm: đã có ngân hàng câu hỏi và luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`). Chưa có: tự chốt bài khi hết giờ mà không cần client gửi lệnh, và CLI hiển thị đề đẹp. Thi theo phòng bắt đầu ở M3.
+M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. M2 đang làm: đã có ngân hàng câu hỏi và luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`). Server tự chấm khi hết giờ. CLI hiện in đề theo định dạng giao thức. Thi theo phòng bắt đầu ở M3.
 
 Đề bài là căn cứ về phạm vi bắt buộc. Khi thay đổi một quyết định thiết kế, cập nhật đặc tả liên quan trước khi sửa mã.
 
@@ -81,6 +81,8 @@ ATTEMPT 1 PRACTICE - SUBMITTED 1/10
 ```
 
 Cần nạp ngân hàng câu hỏi (mục dưới) trước khi `practice`.
+
+Mỗi bài có 10 câu trong 300 giây. Nếu bạn chưa nộp khi hết giờ, server chấm các đáp án đã lưu và tự gửi kết quả, ví dụ `EVENT RESULT 1 EXPIRED 2/10`. Nếu đã ngắt kết nối, đăng nhập lại rồi dùng `attempt_list` và `result 1` với mã bài tương ứng.
 
 Gõ `help` để xem danh sách lệnh. Vì giao thức là văn bản, có thể thử trực tiếp bằng `nc 127.0.0.1 5500`.
 

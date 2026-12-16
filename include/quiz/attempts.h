@@ -7,7 +7,9 @@
 #include <stdint.h>
 
 #define PRACTICE_QUESTION_COUNT 10
+#ifndef PRACTICE_DURATION_SEC
 #define PRACTICE_DURATION_SEC 300
+#endif
 #define MAX_ACTIVE_ATTEMPTS 2048   // 32 phòng x 32 thí sinh + luyện tập
 
 // Deadline của một bài ACTIVE. Chỉ có trong RAM vì đồng hồ monotonic

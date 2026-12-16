@@ -349,6 +349,7 @@ static void handle_submit(server_t *server, client_t *client, int argc, char **a
         return;
     }
 
+    int expired_now = 0;
     if (strcmp(attempt.status, "ACTIVE") == 0) {
         attempt_timer *timer = timer_find(&server->timers, attempt_id);
         if (timer == NULL) {
@@ -357,7 +358,8 @@ static void handle_submit(server_t *server, client_t *client, int argc, char **a
             return;
         }
         // Tới deadline rồi mới nộp: vẫn chấm bằng đáp án đã lưu nhưng là EXPIRED.
-        const char *status = deadline_passed(timer->deadline_ms, now_ms()) ? "EXPIRED" : "SUBMITTED";
+        expired_now = deadline_passed(timer->deadline_ms, now_ms());
+        const char *status = expired_now ? "EXPIRED" : "SUBMITTED";
         int correct = 0;
         if (db_finalize_attempt(server->db, attempt_id, status, &correct) != DB_OK) {
             storage_error(client, "SUBMIT");
@@ -375,6 +377,9 @@ static void handle_submit(server_t *server, client_t *client, int argc, char **a
     char score[32];
     score_text(&attempt, score, sizeof(score));
     reply(client, "200 OK FINAL %d %s %s", attempt_id, attempt.status, score);
+    if (expired_now) {
+        reply(client, "EVENT RESULT %d EXPIRED %s", attempt_id, score);
+    }
 }
 
 static void handle_attempt_list(server_t *server, client_t *client, int argc)

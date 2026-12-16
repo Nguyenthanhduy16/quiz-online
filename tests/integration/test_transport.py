@@ -51,6 +51,8 @@ class LineClient:
 
 
 class ServerTestCase(unittest.TestCase):
+    SERVER = BIN / "quiz_server"
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="quiz-integration-")
         self.addCleanup(directory.cleanup)
@@ -66,7 +68,7 @@ class ServerTestCase(unittest.TestCase):
             reservation.bind(("127.0.0.1", 0))
             self.port = reservation.getsockname()[1]
         self.server = subprocess.Popen(
-            [BIN / "quiz_server", "--port", str(self.port), "--db", self.database,
+            [self.SERVER, "--port", str(self.port), "--db", self.database,
              "--log", self.log],
             cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )

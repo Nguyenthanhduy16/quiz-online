@@ -31,7 +31,12 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - `make test` đạt 5 bộ C. Bộ mới [quy tắc bài làm](../tests/unit/test_attempts.c) kiểm tra biên deadline−1/deadline/deadline+1 (SUB-04), giây còn lại, điểm hiển thị và bảng deadline. [Bộ SQLite](../tests/unit/test_db.c) thêm tạo bài, một practice ACTIVE mỗi user, lưu/đổi/xóa đáp án, chấm 6 đúng/2 sai/2 trống (PRA-02), chốt lần hai không chấm lại (SUB-03) và recovery (DATA-02 phần luyện tập).
 - `make test-integration` đạt 31 ca; 7 ca mới trong [bộ luyện tập](../tests/integration/test_practice.py): PRA-01 (10 câu không trùng, 300 giây, dòng `Q` không có đáp án đúng), PRA-02/SUB-01/SUB-02, SUB-03 (ngắt ngay sau SUBMIT rồi gửi lại), ACL-03, restart chuyển bài đang làm sang ABORTED, ngân hàng thiếu câu.
 - Cả hai nhóm đạt với UndefinedBehaviorSanitizer.
-- Chưa kiểm tra qua TCP: PRA-03 (hết giờ không cần client gửi lệnh) thuộc P2-03; ANSWER/SUBMIT sau deadline mới được kiểm tra bằng unit test vì thời lượng luyện tập cố định 300 giây.
+
+### Kết quả M2/P2-03
+
+- Trên macOS, 5 bộ unit test và 33 ca tích hợp đạt cả khi chạy thường và khi bật riêng UBSan. AddressSanitizer dừng khi khởi tạo với lỗi `asan_init_is_running`.
+- [PracticeExpiryTests](../tests/integration/test_practice.py) dùng `quiz_server_short` do `make test-integration` biên dịch với thời lượng 2 giây. PRA-01 vẫn kiểm tra thời lượng 300 giây của server chính.
+- PRA-03 kiểm tra bài để im nhận EVENT RESULT, bài offline xem lại sau đăng nhập, đáp án sau chốt bị từ chối và SUBMIT lặp trả cùng điểm. DATA-04 mô phỏng lỗi cập nhật trạng thái bằng trigger SQLite trên DB tạm. Server từ chối đáp án muộn trong lúc ghi lỗi và tự chấm lại khi bỏ trigger.
 
 ## 2. Ma trận tiêu chí chấm điểm
 
@@ -97,7 +102,7 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 | --- | --- | --- |
 | PRA-01 | Người dùng rảnh bắt đầu luyện tập | Đúng 10 câu/300 giây, không trùng, không có đáp án đúng trên đường truyền |
 | PRA-02 | Fixture 10 câu: 6 đúng, 2 sai, 2 trống; submit | correct_count=6, question_count=10; kết quả công bố ngay |
-| PRA-03 | Hết giờ khi client không gửi thêm lệnh, đã ACK 3 đáp án | Chấm đúng bản lưu, EXPIRED và event; không cần request kích hoạt timer |
+| PRA-03 | Dùng bản server test có thời lượng 2 giây. Lưu 3 đáp án rồi để client im lặng, đồng thời thử một người offline | Chấm đúng bản lưu, EXPIRED và một event cho chủ bài online. Người offline xem lại sau đăng nhập. SUBMIT lặp trả cùng điểm |
 | ROOM-01 | Tạo phòng count 0/51, duration 29/7201; thiếu câu; owner đang bận | Lỗi đúng, không tạo room dở; biên 1/50 và 30/7200 hợp lệ |
 | ROOM-02 | Tạo tới giới hạn 32 phòng chưa kết thúc bằng 32 user; tạo thêm | LIMIT_EXCEEDED; room đã kết thúc không chiếm quota hoạt động |
 | ROOM-03 | Tạo các phòng WAITING/RUNNING/FINISHED rồi ROOM_LIST | Đủ trạng thái, room_id giảm dần, tối đa 50 dòng; chỉ thông tin công khai |

@@ -134,7 +134,7 @@ Q 12 B Hàm nào chờ nhiều socket cùng lúc?|recv|poll|bind|listen
 
 1. Kiểm tra bài thuộc người đang đăng nhập, nếu không trả `403 FORBIDDEN NOT_OWNER` hoặc `404 NOT_FOUND ATTEMPT_NOT_FOUND`.
 2. Bài ACTIVE và trước deadline: chấm, chuyển SUBMITTED trong một transaction, trả `200 OK FINAL <id> SUBMITTED <score>`. Luyện tập có điểm ngay; bài phòng trả `PENDING` cho đến khi phòng FINISHED.
-3. Bài ACTIVE nhưng đã tới deadline: chấm bằng đáp án đã lưu, chuyển EXPIRED, trả `200 OK FINAL <id> EXPIRED <score>`.
+3. Bài luyện tập ACTIVE nhưng đã tới deadline: chấm bằng đáp án đã lưu, chuyển EXPIRED, trả `200 OK FINAL <id> EXPIRED <score>` rồi gửi `EVENT RESULT`. Nếu vòng timer đã chốt bài, SUBMIT chỉ trả lại FINAL như bước 4.
 4. Bài đã SUBMITTED/EXPIRED: trả lại đúng dòng FINAL cũ, không chấm lại. Client có thể gửi lại SUBMIT khi mất response.
 5. Bài ABORTED: trả `409 CONFLICT ATTEMPT_ABORTED`.
 
