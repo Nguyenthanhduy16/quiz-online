@@ -124,4 +124,4 @@ Các giá trị dưới đây là mục tiêu do dự án đặt ra, không ph�
 | Bộ nhớ | Không có lỗi truy cập khi chạy bộ kiểm thử với sanitizer; không rò kết nối/buffer qua nhiều vòng demo |
 | Tương thích | Biên dịch/chạy nghiệm thu trên Linux; UTF-8 tiếng Việt trong nội dung câu hỏi |
 
-Phải đo và ghi cấu hình máy, mức tải, kết quả ở M6. Nếu chưa đạt, ghi đúng giới hạn thực tế và sửa trước nghiệm thu; không đổi mục tiêu thành kết quả đã đạt.
+M6 cần chứng minh server tự chấm đúng hạn khi nhiều client cùng thi. Đo p95 và tải 32 thí sinh là phần mở rộng. Khi đo, ghi cấu hình máy, mức tải và kết quả thực tế.

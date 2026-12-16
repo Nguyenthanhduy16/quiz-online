@@ -26,6 +26,13 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - `make test-integration` đạt 24 ca; 4 ca mới trong [bộ import](../tests/integration/test_question_import.py) (QB-01..03).
 - Cả hai nhóm đạt với UndefinedBehaviorSanitizer. AddressSanitizer vẫn chưa xác nhận được trên máy này (như M0/M1).
 
+### Kết quả M2/P2-02
+
+- `make test` đạt 5 bộ C. Bộ mới [quy tắc bài làm](../tests/unit/test_attempts.c) kiểm tra biên deadline−1/deadline/deadline+1 (SUB-04), giây còn lại, điểm hiển thị và bảng deadline. [Bộ SQLite](../tests/unit/test_db.c) thêm tạo bài, một practice ACTIVE mỗi user, lưu/đổi/xóa đáp án, chấm 6 đúng/2 sai/2 trống (PRA-02), chốt lần hai không chấm lại (SUB-03) và recovery (DATA-02 phần luyện tập).
+- `make test-integration` đạt 31 ca; 7 ca mới trong [bộ luyện tập](../tests/integration/test_practice.py): PRA-01 (10 câu không trùng, 300 giây, dòng `Q` không có đáp án đúng), PRA-02/SUB-01/SUB-02, SUB-03 (ngắt ngay sau SUBMIT rồi gửi lại), ACL-03, restart chuyển bài đang làm sang ABORTED, ngân hàng thiếu câu.
+- Cả hai nhóm đạt với UndefinedBehaviorSanitizer.
+- Chưa kiểm tra qua TCP: PRA-03 (hết giờ không cần client gửi lệnh) thuộc P2-03; ANSWER/SUBMIT sau deadline mới được kiểm tra bằng unit test vì thời lượng luyện tập cố định 300 giây.
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |
@@ -82,7 +89,7 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 | QB-01 | Import `data/questions.sample.txt` vào DB mới bằng `--import-questions` | Thoát mã 0, đủ số câu của file (ít nhất 50), nội dung UTF-8 giữ nguyên |
 | QB-02 | File có lỗi ở dòng giữa: thiếu/thừa trường, ID sai/trùng, đáp án `E`/`a`, trường rỗng, quá 1024/256 byte, UTF-8 sai, ký tự điều khiển | Thoát mã khác 0, báo `line <n>`, DB không có câu nào của file; biên 1024/256 byte được nhận |
 | QB-03 | Import lại file đã import, hoặc file có ID đã có trong DB | Từ chối cả file, câu cũ không bị ghi đè |
-| QB-04 | Chọn n câu từ ngân hàng bằng bộ sinh số cố định; n lớn hơn số câu; snapshot rồi sửa ngân hàng | Đủ n câu không trùng; n quá lớn bị từ chối; snapshot giữ nội dung và đáp án lúc chọn (DATA-05) |
+| QB-04 | Chọn n câu đang hoạt động, bỏ qua câu đã tắt; thử n lớn hơn số câu đang hoạt động; snapshot rồi sửa ngân hàng | Đủ n câu không trùng; n quá lớn bị từ chối; snapshot giữ nội dung và đáp án lúc chọn (DATA-05) |
 
 ### Luyện tập, phòng và thi
 
@@ -128,6 +135,8 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 | LOG-02 | Username/lệnh không hợp lệ, mật khẩu; gây lỗi log trong lúc thi | Mỗi sự kiện đúng một dòng, không có password/hash/đáp án; lỗi log được báo, server tiếp tục thi |
 
 ## 4. Đo tải và tài nguyên
+
+Ưu tiên chạy lại LOAD-02 và demo nhiều client ở mục 5. LOAD-01, LOAD-03 và LOAD-04 là các phép đo mở rộng sau khi đã kiểm tra đủ 13 tiêu chí.
 
 | ID | Kịch bản | Điều kiện đạt |
 | --- | --- | --- |

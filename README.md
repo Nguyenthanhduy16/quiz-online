@@ -17,7 +17,7 @@
 
 ## Trạng thái hiện tại
 
-M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. M2 đang làm: đã có ngân hàng câu hỏi (nạp từ file seed, kiểm tra, chọn đề không lặp); lệnh luyện tập chưa có. Thi theo phòng bắt đầu ở M3.
+M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. M2 đang làm: đã có ngân hàng câu hỏi và luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`). Chưa có: tự chốt bài khi hết giờ mà không cần client gửi lệnh, và CLI hiển thị đề đẹp. Thi theo phòng bắt đầu ở M3.
 
 Đề bài là căn cứ về phạm vi bắt buộc. Khi thay đổi một quyết định thiết kế, cập nhật đặc tả liên quan trước khi sửa mã.
 
@@ -30,8 +30,9 @@ M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phi�
 | `src/server/server.c` | Vòng lặp `poll()`: accept, recv, send, đóng kết nối |
 | `src/server/commands.c` | Tách lệnh và các hàm `handle_<lệnh>` |
 | `src/server/auth.c` | Kiểm tra username/password, băm mật khẩu |
-| `src/server/db.c` | Lược đồ SQLite, transaction và câu truy vấn |
-| `src/server/questions.c` | Đọc/kiểm tra file câu hỏi, chọn đề ngẫu nhiên không lặp |
+| `src/server/db.c` | Lược đồ SQLite, chọn câu hỏi không lặp, transaction và câu truy vấn |
+| `src/server/questions.c` | Đọc/kiểm tra file câu hỏi |
+| `src/server/attempts.c` | Quy tắc deadline và điểm (nhận `now`), bảng deadline của bài đang làm |
 | `src/server/log.c` | Ghi log mỗi sự kiện một dòng |
 | `src/client/client.c` | CLI: `poll()` bàn phím và socket, gửi lệnh, in response/event |
 
@@ -59,11 +60,27 @@ Mở terminal khác từ thư mục repo và chạy CLI:
 200 OK REGISTERED 1
 > login student_01 matkhau123
 200 OK LOGGED_IN 1 student_01
+> practice
+200 OK ATTEMPT 1 ACTIVE 300 10
+Q 54 - PBKDF2 lặp hàm băm nhiều lần nhằm mục đích gì?|Làm chậm việc đoán mật khẩu hàng loạt|...
+Q 32 - Cổng mặc định của HTTP là bao nhiêu?|21|25|80|443
+... (8 dòng Q nữa)
+> answer 1 54 A
+200 OK SAVED 1 54 A
+> answer 1 32 B
+200 OK SAVED 1 32 B
+> submit 1
+200 OK FINAL 1 SUBMITTED 1/10
+> attempt_list
+200 OK ATTEMPTS 1
+ATTEMPT 1 PRACTICE - SUBMITTED 1/10
 > logout
 200 OK LOGGED_OUT
 > quit
 200 OK BYE
 ```
+
+Cần nạp ngân hàng câu hỏi (mục dưới) trước khi `practice`.
 
 Gõ `help` để xem danh sách lệnh. Vì giao thức là văn bản, có thể thử trực tiếp bằng `nc 127.0.0.1 5500`.
 
@@ -86,4 +103,4 @@ make test-integration
 make test-sanitize
 ```
 
-`make test` chạy unit test C cho tách dòng, mật khẩu, SQLite và ngân hàng câu hỏi. `make test-integration` chạy server và CLI qua TCP localhost với DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.
+`make test` chạy unit test C cho tách dòng, mật khẩu, SQLite, ngân hàng câu hỏi và quy tắc deadline/điểm. `make test-integration` chạy server và CLI qua TCP localhost với DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.

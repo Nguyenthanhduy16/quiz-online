@@ -4,7 +4,11 @@
 
 Đích là hoàn thành trọn vẹn rubric 20 điểm trên một server và nhiều client C, nghiệm thu trên Linux. Thực hiện theo thứ tự dưới đây; chưa triển khai GUI/TLS hay chức năng mở rộng trước khi bản đủ đề qua nghiệm thu.
 
-Ước lượng cho **một người** đã có kiến thức C/socket cơ bản: khoảng 15-21 ngày làm việc tập trung, cộng 2-3 ngày dự phòng. Đây là ước lượng lập kế hoạch, không phải cam kết lịch hoặc thời gian đã sử dụng. Nếu làm bán thời gian thì phân bổ theo đầu việc/điều kiện hoàn thành, không ép theo ngày lịch. Chưa có deadline hoặc quy mô nhóm do người dùng cung cấp.
+Ưu tiên một luồng demo chạy được cho từng tiêu chí trong [đề bài](../DE_BAI.md). Mỗi lệnh đi từ `handle_command` đến `handle_<lệnh>`, kiểm tra tham số và quyền, gọi hàm SQLite rồi trả lời bằng `reply`. Dùng struct, mảng và vòng lặp như bài thực hành.
+
+- Dùng chung `ANSWER`, `SUBMIT` và `db_finalize_attempt` cho luyện tập và thi phòng. Phần riêng của phòng là chọn đề chung, quản lý thành viên, thời điểm kết thúc và công bố điểm.
+- SQLite lưu trạng thái phòng, bài và đáp án. RAM giữ kết nối, phiên và hạn giờ. Đọc trạng thái phòng từ SQLite khi xử lý lệnh để tránh phải đồng bộ thêm một bản trong RAM.
+- Giữ các lệnh P2-02 đã có. Khi mất kết nối, người dùng có thể đăng nhập lại và gọi `ATTEMPT_LIST`, `ATTEMPT_GET` hoặc `RESULT` bằng tay.
 
 Luồng phụ thuộc chính:
 
@@ -46,7 +50,7 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 - P2-01: Import/validate ngân hàng câu hỏi và fixture ít nhất 50 câu; chọn đề không lặp, snapshot server-side.
 - P2-02: PRACTICE, ATTEMPT_LIST/GET, ANSWER, SUBMIT, RESULT.
 - P2-03: Timer monotonic, tự chấm khi hết giờ, gửi lại SUBMIT trả dòng FINAL cũ.
-- P2-04: CLI hiển thị đề, đáp án nháp/đã ACK, countdown và kết quả; kiểm thử đáp án đúng/sai/trống.
+- P2-04: CLI in mã bài, thời gian còn lại khi nhận đề, mã câu, lựa chọn A–D, xác nhận lưu và điểm. Người dùng gõ lệnh trực tiếp. Kiểm thử đáp án đúng, sai và bỏ trống.
 
 **Hoàn thành khi:** client luyện tập từ login đến kết quả; submit sớm, hết giờ không thao tác, mất response rồi gửi lại đều đúng; không có đáp án đúng trên đường truyền. FR-06 và phần FR-11.
 
@@ -55,15 +59,15 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 - P3-01: ROOM_CREATE/LIST/JOIN/LEAVE và giới hạn phòng/thí sinh.
 - P3-02: Một hoạt động/account, chủ phòng không thi phòng mình, JOIN lặp và trạng thái WAITING.
 - P3-03: EVENT ROOM_UPDATED đúng người nhận, CLI cho host và student.
-- P3-04: Transaction cạnh tranh JOIN/START, kiểm tra owner và ngân hàng ở thời điểm start; chuẩn bị dữ liệu snapshot.
+- P3-04: Kiểm tra quyền chủ phòng và trạng thái WAITING. Kiểm thử JOIN ngay trước và sau START ở M4 khi đã có cả hai lệnh.
 
 **Hoàn thành khi:** host tạo phòng; hai student nhìn thấy và tham gia; người ngoài không start; không lộ thông tin riêng; đầy phòng/đang bận bị từ chối. FR-07/08/09 và FR-05 theo tài nguyên.
 
 ### M4 - Thi phòng, đồng hồ chung và kết quả (3-4 ngày)
 
 - P4-01: ROOM_START nguyên tử: chốt membership, cùng đề và deadline, tạo attempt cho cả người đang offline, gửi EXAM_STARTED.
-- P4-02: Dùng chung service answer/submit/grading với luyện tập, bổ sung quy tắc che điểm khi RUNNING.
-- P4-03: Kết thúc cả phòng trong transaction; phát RESULT_AVAILABLE cho cả người đã nộp và ROOM_FINISHED.
+- P4-02: Dùng lại các hàm lưu đáp án và chấm bài của M2. Nộp sớm trả PENDING. Giữ hạn giờ của phòng kể cả khi mọi người đã nộp.
+- P4-03: Đến hạn, chấm các bài còn ACTIVE và chuyển phòng sang FINISHED trong một transaction. Sau commit, gửi EVENT RESULT riêng cho từng thí sinh online, kể cả người nộp sớm, rồi gửi EVENT ROOM_FINISHED.
 - P4-04: ROOM_RESULTS đúng quyền, bảng điểm host, student chỉ xem điểm mình; CLI nhận event trong lúc đang nhập lệnh.
 - P4-05: Test đồng thời nhiều thí sinh: người nộp sớm, người hết giờ, người offline, người cố nộp muộn.
 
@@ -74,14 +78,14 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 - P5-01: Sau khi login lại, ATTEMPT_LIST/ATTEMPT_GET lấy lại bài và đáp án đã lưu; kết quả người offline xem được sau khi login.
 - P5-02: Recovery transaction cho server restart: ABORTED bài bị gián đoạn, giữ room chờ và lịch sử đã công bố.
 - P5-03: Hoàn thiện log sự kiện, đường lỗi, client chậm, lỗi DB/log.
-- P5-04: Kiểm tra commit-before-ACK, rollback đồng bộ cache, không giữ secret hoặc tài nguyên khi đóng connection.
+- P5-04: Chỉ báo thành công sau commit. Kiểm tra giải phóng phiên và bộ đệm khi đóng kết nối.
 
 **Hoàn thành khi:** kill/restart không làm mất tài khoản/kết quả đã commit; bài đang thi bị ghi ABORTED đúng spec; không tạo điểm 0 giả; log đủ truy vết và không có password/hash. FR-13 và các yêu cầu bền vững.
 
 ### M6 - Nghiệm thu, đo tải và đóng gói (2-3 ngày)
 
 - P6-01: Chạy ma trận kiểm thử toàn bộ rubric và ca biên trong [spec kiểm thử](06-KIEM_THU_VA_DEMO.md).
-- P6-02: Đo 32 client đang thi, độ trễ hết giờ, p95 command nhỏ; giữ 128 connection; client chậm; ghi cấu hình máy/kết quả.
+- P6-02: Chạy lại kiểm thử giới hạn kết nối và client chậm. Đo tải 32 thí sinh và p95 nếu còn thời gian sau demo đủ 13 tiêu chí.
 - P6-03: Chạy sanitizer và kiểm tra rò tài nguyên; sửa lỗi tìm thấy, chỉ chạy lại phần ảnh hưởng và bộ smoke cuối.
 - P6-04: Viết README cài/build/run, config, ví dụ giao thức, cách reset dữ liệu demo trong thư mục tạm; chuẩn bị dữ liệu và script demo.
 - P6-05: Ghi báo cáo thiết kế bám chương 2/3/4 lecture notes, lựa chọn I/O, truyền dòng, phiên/quyền, transaction và kết quả kiểm thử thực tế.
@@ -113,7 +117,7 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 | Hiểu TCP như thông điệp, demo chạy nhưng fail khi chia/gộp | Làm `line_buffer` và test ở M0 trước nghiệp vụ |
 | Client chờ input nên không nhận được đề/kết quả | Poll socket + stdin từ M0, demo event khi prompt đang mở |
 | Sai điểm ở sát deadline hoặc nộp hai lần | Hàm nghiệp vụ nhận `now` qua tham số, server quyết định thời gian, transaction và status terminal ở M2/M4 |
-| Hash/DB làm trễ cả phòng | PBKDF2 10000 vòng (vài ms), transaction nhỏ; đo độ trễ hết giờ ở M6 |
+| Hash/DB làm trễ cả phòng | Giữ transaction ngắn, kiểm tra tự chấm khi nhiều client cùng hoạt động |
 | Phạm vi vượt thời gian | Hoàn thành CLI/TCP đủ điểm trước, giữ GUI/TLS ngoài v1 |
 | Seed quá ít hoặc câu hỏi chứa ký tự phân cách | Kiểm tra seed khi import ở M2 |
 | Điểm bị lộ khi submit sớm | Dòng FINAL trả PENDING khi phòng chưa kết thúc, test ở M2/M4 |
@@ -121,13 +125,13 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
 
-Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M2/P2-02**: PRACTICE, ATTEMPT_LIST/GET, ANSWER, SUBMIT, RESULT, dùng `pick_questions` và `db_snapshot_questions` của P2-01. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
+Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M2/P2-03**: gọi `check_deadlines(now)` trong vòng `poll()` để tự chốt bài luyện tập hết giờ (EXPIRED, `EVENT RESULT`), dùng bảng `server_t.timers` và `db_finalize_attempt` của P2-02. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
 
 | Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
 | M0 | Hoàn thành (v2) | Viết lại theo giao thức text theo dòng và một luồng `poll()`. `make test` đạt 3 bộ C; 11 ca tích hợp truyền dòng/I/O đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
 | M1 | Hoàn thành (v2) | Đăng ký, đăng nhập, đăng xuất, một phiên mỗi tài khoản, chặn khách ở mọi lệnh cần đăng nhập. 9 ca tích hợp tài khoản/phiên đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
-| M2 | Đang làm: P2-01 xong | Nạp/kiểm tra ngân hàng câu hỏi, fixture 60 câu, chọn đề không lặp, snapshot. Unit test QB-01..04/DATA-05 và 4 ca tích hợp import đạt. Xem [kết quả P2-01](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-01). |
+| M2 | Đang làm: P2-01, P2-02 xong | P2-01: nạp/kiểm tra ngân hàng câu hỏi, fixture 60 câu, chọn đề không lặp, snapshot. P2-02: PRACTICE, ANSWER, SUBMIT, ATTEMPT_LIST/GET, RESULT, bảng deadline trong RAM, recovery practice ACTIVE khi khởi động. Xem [kết quả M2](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-01). Chưa có: tự chốt khi hết giờ (P2-03), CLI hiển thị đề (P2-04). |
 | M3 | Chưa bắt đầu | — |
 | M4 | Chưa bắt đầu | — |
 | M5 | Chưa bắt đầu | — |

@@ -25,7 +25,7 @@ quiz-online/
   include/quiz/
     common.h             # hằng số chung, line_buffer, hàm mạng nhỏ
     server.h             # client_t, server_t, reply/send_event
-    commands.h  auth.h  db.h  log.h
+    commands.h  auth.h  db.h  log.h  questions.h  attempts.h
   src/common/
     common.c             # set_nonblocking, now_ms, line_buffer_append/take_line
   src/server/
@@ -33,7 +33,9 @@ quiz-online/
     server.c             # vòng poll: accept, recv, send, đóng kết nối, timer
     commands.c           # handle_command: tách token, gọi handle_<lệnh>
     auth.c               # kiểm tra username/password, PBKDF2 có salt
-    db.c                 # mở SQLite, tạo bảng, các câu truy vấn
+    db.c                 # mở SQLite, chọn câu hỏi không lặp, tạo bảng, transaction, các câu truy vấn
+    questions.c          # đọc/kiểm tra file câu hỏi
+    attempts.c           # quy tắc deadline/điểm (nhận now), bảng deadline trong RAM
     log.c                # log_write: một dòng văn bản cho mỗi sự kiện
   src/client/
     client.c             # poll stdin + socket, gửi dòng lệnh, in response/event
@@ -50,7 +52,7 @@ Các mốc sau thêm handler vào `commands.c` và truy vấn vào `db.c`. Khi m
 ### Khởi động
 
 1. Đọc `--host`, `--port`, `--db`, `--log`.
-2. Mở file log, mở SQLite, tạo bảng nếu chưa có và chạy bước khôi phục sau restart (M5).
+2. Mở file log, mở SQLite, tạo bảng nếu chưa có và chạy bước khôi phục sau restart. M2 cài bước 3 của [recovery](04-DU_LIEU.md#8-khởi-động-lại-và-mất-kết-nối) (practice ACTIVE thành ABORTED) vì bảng deadline trong RAM không còn sau restart; phần phòng làm ở M5.
 3. `signal(SIGPIPE, SIG_IGN)` để `send` vào socket đã đóng trả lỗi thay vì giết server. SIGINT/SIGTERM chỉ đặt cờ `stopping`.
 4. `socket`, `SO_REUSEADDR`, `bind`, `listen`, đặt listener nonblocking.
 
@@ -103,6 +105,7 @@ typedef struct {
 
 - `now_ms()` đọc `CLOCK_MONOTONIC` để tính deadline; thời điểm hiển thị/lưu DB dùng `CLOCK_REALTIME`.
 - Hàm nghiệp vụ liên quan deadline nhận `now` qua tham số thay vì tự đọc đồng hồ, nên unit test truyền thời gian giả để kiểm tra đúng biên `deadline - 1`, `deadline`, `deadline + 1`.
+- Deadline monotonic của mỗi bài ACTIVE nằm trong `server_t.timers` (mảng tối đa 2048 phần tử `{attempt_id, user_id, deadline_ms}`). Thêm vào bảng sau khi transaction tạo bài commit, xóa khỏi bảng sau khi bài được chốt. DB lưu `started_at_ms`/`ends_at_ms` bằng giờ thực chỉ để xem lại lịch sử.
 - `poll` timeout tối đa 1 giây và `check_deadlines` chạy sau mỗi vòng, nên bài/phòng được chốt trong khoảng 1 giây sau deadline mà không cần client gửi gì. Handler `ANSWER`/`SUBMIT` vẫn tự so `now` với deadline, không chỉ dựa vào timer.
 
 ## 6. Mật khẩu và SQLite
