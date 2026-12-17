@@ -122,7 +122,8 @@ quiz_client <host> <port>
 
 - Client là "bộ chuyển dòng": người dùng gõ đúng lệnh giao thức (ví dụ `login alice 12345678`, `room_join 12`), client đổi từ đầu sang chữ hoa, thêm `\n` rồi gửi. Lệnh `help` in danh sách lệnh, không gửi lên server.
 - `poll` theo dõi cả stdin và socket: event `EXAM_STARTED` hay `RESULT` hiện ngay cả khi người dùng chưa gõ gì.
-- Dòng nhận từ server được gom bằng cùng `line_buffer` với server, rồi in ra. Dòng `Q` được in thành câu hỏi có các lựa chọn A-D cho dễ đọc.
+- Dùng `line_buffer` và đếm đủ số dòng trong khối phản hồi trước khi hiện dấu nhắc hoặc gửi lệnh tiếp theo. Event không kết thúc lệnh đang chờ.
+- Trên terminal, in mã bài, thời gian còn lại lúc nhận đề, mã câu, bốn lựa chọn A–D, lựa chọn đã lưu và điểm bằng tiếng Việt. Dùng mã câu khi gõ `answer`. Khi chạy qua pipe, giữ nguyên các dòng giao thức để dùng với script.
 - Hết stdin (EOF, ví dụ khi chạy bằng pipe) thì gửi `QUIT`. Server đóng kết nối thì báo "Server closed connection" và thoát.
 
 ## 8. Dừng server

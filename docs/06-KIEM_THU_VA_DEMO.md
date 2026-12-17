@@ -38,6 +38,12 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - [PracticeExpiryTests](../tests/integration/test_practice.py) dùng `quiz_server_short` do `make test-integration` biên dịch với thời lượng 2 giây. PRA-01 vẫn kiểm tra thời lượng 300 giây của server chính.
 - PRA-03 kiểm tra bài để im nhận EVENT RESULT, bài offline xem lại sau đăng nhập, đáp án sau chốt bị từ chối và SUBMIT lặp trả cùng điểm. DATA-04 mô phỏng lỗi cập nhật trạng thái bằng trigger SQLite trên DB tạm. Server từ chối đáp án muộn trong lúc ghi lỗi và tự chấm lại khi bỏ trigger.
 
+### Kết quả M2/P2-04
+
+- [PracticeCliTests](../tests/integration/test_practice.py) chạy client C trên terminal giả lập với server thật. PRA-01..03 và SUB-01 kiểm tra 10 câu, bốn lựa chọn mỗi câu, lưu và bỏ chọn, lấy lại đề, nộp bài có câu đúng/sai/trống, xem lịch sử và nhận điểm khi đang chờ gõ lệnh.
+- [Kiểm thử truyền dòng](../tests/integration/test_transport.py) tách đề thành hai lần gửi. Client chờ câu cuối trước khi gửi lệnh tiếp theo và giữ nguyên dữ liệu qua pipe.
+- Trên macOS, 5 bộ unit test và 36 ca tích hợp đạt khi chạy thường và với UBSan. AddressSanitizer vẫn dừng ở bước khởi tạo với lỗi `asan_init_is_running`.
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |

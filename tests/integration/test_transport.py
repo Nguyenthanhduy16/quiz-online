@@ -221,6 +221,39 @@ class TransportTests(ServerTestCase):
         self.assertEqual(responses, ["200 OK PONG"] * 3 + ["200 OK BYE"])
         self.assertEqual(client.stderr, "")
 
+    def test_cli_waits_for_all_questions_before_next_command(self):
+        # NET-01, PRA-01: tách header và câu hỏi thành các lần gửi riêng.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(5)
+            port = listener.getsockname()[1]
+            with subprocess.Popen(
+                [BIN / "quiz_client", "127.0.0.1", str(port)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as client:
+                try:
+                    client.stdin.write(b"practice\nquit\n")
+                    client.stdin.flush()
+                    conn, _ = listener.accept()
+                    with conn, conn.makefile("rb") as requests:
+                        conn.settimeout(3)
+                        self.assertEqual(requests.readline(), b"PRACTICE\n")
+                        header = b"200 OK ATTEMPT 1 ACTIVE 300 2\n"
+                        first = b"Q 8 - First question?|a|b|c|d\n"
+                        second = b"Q 3 - Second question?|a|b|c|d\n"
+                        conn.sendall(header + first)
+                        self.assertFalse(select.select([conn], [], [], 0.2)[0])
+                        conn.sendall(second)
+                        self.assertEqual(requests.readline(), b"QUIT\n")
+                        conn.sendall(b"200 OK BYE\n")
+                    output, errors = client.communicate(timeout=3)
+                    self.assertEqual(client.returncode, 0, errors)
+                    self.assertEqual(output, header + first + second + b"200 OK BYE\n")
+                finally:
+                    if client.poll() is None:
+                        client.kill()
+
     def test_cli_shows_event_while_waiting_for_keyboard(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))

@@ -29,6 +29,7 @@ typedef struct {
     int interactive;     // 1 nếu chạy trên terminal: hiện dấu nhắc "> "
     int at_prompt;       // 1 nếu dấu nhắc đang hiện trên màn hình
     int waiting;         // 1 nếu đã gửi lệnh và đang chờ response
+    int rows_left;       // số dòng còn lại trong khối ATTEMPT hoặc ATTEMPTS
     int stdin_eof;
     int quit_sent;
     line_buffer keyboard;
@@ -60,6 +61,92 @@ static int connect_server(const char *host, const char *port_text)
     return sock;
 }
 
+static const char *attempt_status(const char *status)
+{
+    if (strcmp(status, "ACTIVE") == 0) {
+        return "Đang làm";
+    }
+    if (strcmp(status, "SUBMITTED") == 0) {
+        return "Đã nộp";
+    }
+    if (strcmp(status, "EXPIRED") == 0) {
+        return "Hết giờ";
+    }
+    if (strcmp(status, "ABORTED") == 0) {
+        return "Đã hủy";
+    }
+    return status;
+}
+
+// Tách phần văn bản theo dấu | để giữ khoảng trắng trong câu hỏi và lựa chọn.
+static int print_question(const char *line)
+{
+    char id[11], saved;
+    int offset = 0;
+    if (sscanf(line, "Q %10[0-9] %c %n", id, &saved, &offset) != 2) {
+        return 0;
+    }
+    char text[SERVER_LINE_MAX];
+    strcpy(text, line + offset);
+    char *fields[5] = {text};
+    for (int i = 1; i < 5; i++) {
+        char *bar = strchr(fields[i - 1], '|');
+        if (bar == NULL) {
+            return 0;
+        }
+        *bar = '\0';
+        fields[i] = bar + 1;
+    }
+    printf("\nCâu %s", id);
+    if (saved != '-') {
+        printf(" [đã chọn %c]", saved);
+    }
+    printf("  %s\n", fields[0]);
+    for (int i = 1; i <= 4; i++) {
+        printf("  %c. %s\n", 'A' + i - 1, fields[i]);
+    }
+    return 1;
+}
+
+static void print_practice_line(const char *line)
+{
+    char id[11], question[11], status[16], score[24], choice;
+    int seconds, count;
+    if (strncmp(line, "Q ", 2) == 0 && print_question(line)) {
+        return;
+    }
+    if (sscanf(line, "200 OK ATTEMPT %10[0-9] %15s %9d %3d", id, status, &seconds, &count) == 4) {
+        printf("Bài %s · %s · %d câu", id, attempt_status(status), count);
+        if (strcmp(status, "ACTIVE") == 0) {
+            printf(" · Còn %02d:%02d\n", seconds / 60, seconds % 60);
+            printf("Trả lời bằng answer %s <mã câu> <A|B|C|D|-> · Nộp bằng submit %s", id, id);
+        }
+        putchar('\n');
+    } else if (sscanf(line, "200 OK SAVED %10[0-9] %10[0-9] %c", id, question, &choice) == 3) {
+        printf("Bài %s · Câu %s · ", id, question);
+        if (choice == '-') {
+            puts("Đã bỏ chọn");
+        } else {
+            printf("Đã lưu %c\n", choice);
+        }
+    } else if (sscanf(line, "200 OK ATTEMPTS %3d", &count) == 1) {
+        printf("Số bài đã tìm thấy: %d\n", count);
+    } else if (sscanf(line, "ATTEMPT %10[0-9] PRACTICE - %15s %23s", id, status, score) == 3 ||
+               sscanf(line, "200 OK FINAL %10[0-9] %15s %23s", id, status, score) == 3 ||
+               sscanf(line, "200 OK RESULT %10[0-9] %15s %23s", id, status, score) == 3 ||
+               sscanf(line, "EVENT RESULT %10[0-9] %15s %23s", id, status, score) == 3) {
+        printf("Bài %s · %s", id, attempt_status(status));
+        if (strcmp(score, "PENDING") == 0) {
+            printf(" · Chờ công bố điểm");
+        } else if (strcmp(score, "-") != 0) {
+            printf(" · Đúng %s câu", score);
+        }
+        putchar('\n');
+    } else {
+        puts(line);
+    }
+}
+
 // In một dòng nhận từ server. Nếu dấu nhắc đang hiện thì xuống dòng trước.
 static void print_server_line(client_state *state, const char *line)
 {
@@ -67,7 +154,11 @@ static void print_server_line(client_state *state, const char *line)
         putchar('\n');
         state->at_prompt = 0;
     }
-    puts(line);
+    if (state->interactive) {
+        print_practice_line(line);
+    } else {
+        puts(line);
+    }
     fflush(stdout);
 }
 
@@ -138,9 +229,19 @@ static int read_server(client_state *state)
             continue;
         }
         print_server_line(state, line);
-        if (is_response(line)) {
-            state->waiting = 0;
+        // Header và các dòng dữ liệu có thể đến trong nhiều lần recv().
+        if (state->rows_left > 0) {
+            state->rows_left--;
+        } else if (is_response(line)) {
+            int count = 0;
+            if (sscanf(line, "200 OK ATTEMPTS %3d", &count) == 1 ||
+                sscanf(line, "200 OK ATTEMPT %*s %*s %*s %3d", &count) == 1) {
+                state->rows_left = count;
+            }
+        } else {
+            continue;   // event không thay thế phản hồi đang chờ
         }
+        state->waiting = state->rows_left > 0;
     }
     return 1;
 }
@@ -185,7 +286,7 @@ int main(int argc, char *argv[])
     line_buffer_init(&state.keyboard, REQUEST_LINE_MAX);
     line_buffer_init(&state.server, SERVER_LINE_MAX);
     if (state.interactive) {
-        printf("Connected to %s:%s. Type help for commands.\n", argv[1], argv[2]);
+        printf("Đã kết nối tới %s:%s. Gõ help để xem lệnh.\n", argv[1], argv[2]);
     }
 
     int exit_code = 0;

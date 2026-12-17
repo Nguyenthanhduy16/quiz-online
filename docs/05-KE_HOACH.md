@@ -125,13 +125,13 @@ Test phải tự tạo DB/log trong thư mục tạm, không ghi đè dữ liệ
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
 
-Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M2/P2-04** để CLI hiển thị đề, xác nhận lưu đáp án và kết quả dễ đọc. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
+Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M3/P3-01** để tạo, liệt kê, tham gia và rời phòng chờ. Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
 
 | Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
 | M0 | Hoàn thành (v2) | Viết lại theo giao thức text theo dòng và một luồng `poll()`. `make test` đạt 3 bộ C; 11 ca tích hợp truyền dòng/I/O đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
 | M1 | Hoàn thành (v2) | Đăng ký, đăng nhập, đăng xuất, một phiên mỗi tài khoản, chặn khách ở mọi lệnh cần đăng nhập. 9 ca tích hợp tài khoản/phiên đạt. Xem [kết quả M0/M1](06-KIEM_THU_VA_DEMO.md#kết-quả-m0-và-m1-v2). |
-| M2 | Đang làm: P2-01 đến P2-03 xong | P2-01: nạp/kiểm tra ngân hàng câu hỏi, fixture 60 câu, chọn đề không lặp, snapshot. P2-02: PRACTICE, ANSWER, SUBMIT, ATTEMPT_LIST/GET, RESULT, bảng deadline trong RAM, recovery practice ACTIVE khi khởi động. Xem [kết quả M2](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-01). [P2-03](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-03) tự chấm khi hết giờ, gửi EVENT RESULT và thử lại nếu SQLite ghi lỗi. Còn P2-04 (CLI). |
+| M2 | Hoàn thành (P2-01 đến P2-04) | P2-01: nạp/kiểm tra ngân hàng câu hỏi, fixture 60 câu, chọn đề không lặp, snapshot. P2-02: PRACTICE, ANSWER, SUBMIT, ATTEMPT_LIST/GET, RESULT, bảng deadline trong RAM, recovery practice ACTIVE khi khởi động. Xem [kết quả M2](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-01). [P2-03](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-03) tự chấm khi hết giờ, gửi EVENT RESULT và thử lại nếu SQLite ghi lỗi. [P2-04](06-KIEM_THU_VA_DEMO.md#kết-quả-m2p2-04) hiển thị đề, xác nhận lưu và kết quả trên terminal. |
 | M3 | Chưa bắt đầu | — |
 | M4 | Chưa bắt đầu | — |
 | M5 | Chưa bắt đầu | — |
