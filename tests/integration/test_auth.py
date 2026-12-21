@@ -125,9 +125,8 @@ class AuthTests(transport.ServerTestCase):
                 self.assertEqual(client.command(line), "401 UNAUTHORIZED AUTH_REQUIRED")
         self.register(client, "henry")
         client.command("LOGIN henry 12345678")
-        for line in ROOM_COMMANDS:
-            with self.subTest(line=line):
-                self.assertEqual(client.command(line), "400 BAD_REQUEST UNKNOWN_COMMAND")
+        self.assertEqual(client.command("ROOM_LIST"), "200 OK ROOMS 0")
+        self.assertEqual(client.command("ROOM_RESULTS 1"), "400 BAD_REQUEST UNKNOWN_COMMAND")
 
     def test_log_records_auth_events_without_passwords(self):
         # LOG-01, LOG-02
@@ -162,7 +161,7 @@ class AuthTests(transport.ServerTestCase):
         self.assertEqual(result.stdout.splitlines(), [
             "200 OK REGISTERED 1",
             "200 OK LOGGED_IN 1 jack",
-            "400 BAD_REQUEST UNKNOWN_COMMAND",
+            "200 OK ROOMS 0",
             "200 OK LOGGED_OUT",
             "401 UNAUTHORIZED AUTH_REQUIRED",
             "200 OK BYE",

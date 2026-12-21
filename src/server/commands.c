@@ -19,6 +19,7 @@ static const char *HELP_LINES[] = {
     "LOGOUT    PING    QUIT    HELP",
     "PRACTICE    ANSWER <attempt> <question> <A|B|C|D|->    SUBMIT <attempt>",
     "ATTEMPT_LIST    ATTEMPT_GET <attempt>    RESULT <attempt>",
+    "ROOM_CREATE <questions> <seconds>    ROOM_LIST    ROOM_JOIN <room>    ROOM_LEAVE <room>",
 };
 
 // Mọi lệnh: số từ (tính cả tên lệnh) và có cần đăng nhập không.
@@ -113,11 +114,31 @@ static const question_record *find_question(server_t *server, int question_id)
     return NULL;
 }
 
+// Vị trí của user_id trong danh sách thí sinh của phòng, -1 nếu không có.
+static int member_index(const room_t *room, int user_id)
+{
+    for (int i = 0; i < room->member_count; i++) {
+        if (room->members[i] == user_id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Mỗi người chỉ có một hoạt động: một bài đang làm, hoặc một phòng chưa kết thúc
+// (là chủ phòng hoặc thí sinh).
 static int user_busy(server_t *server, int user_id)
 {
     for (int i = 0; i < server->attempt_count; i++) {
         const attempt_t *a = &server->attempts[i];
         if (a->user_id == user_id && strcmp(a->status, "ACTIVE") == 0) {
+            return 1;
+        }
+    }
+    for (int i = 0; i < server->room_count; i++) {
+        const room_t *r = &server->rooms[i];
+        if (strcmp(r->state, "FINISHED") != 0 &&
+            (r->owner_id == user_id || member_index(r, user_id) >= 0)) {
             return 1;
         }
     }
@@ -472,6 +493,162 @@ static void handle_result(server_t *server, client_t *client, char **argv)
 }
 
 // ---------------------------------------------------------------------------
+// Phòng thi: ROOM_CREATE, ROOM_LIST, ROOM_JOIN, ROOM_LEAVE, ROOM_START
+// ---------------------------------------------------------------------------
+
+// Trả về phòng theo ID, NULL (đã trả lỗi) nếu ID sai hoặc không có phòng.
+static room_t *find_room(server_t *server, client_t *client, const char *command, int room_id)
+{
+    if (room_id == 0) {
+        bad_request(client);
+        return NULL;
+    }
+    if (room_id > server->room_count) {
+        fail(client, command, "404 NOT_FOUND ROOM_NOT_FOUND");
+        return NULL;
+    }
+    return &server->rooms[room_id - 1];
+}
+
+// Báo trạng thái và số thí sinh mới cho chủ phòng và mọi thí sinh đang online.
+static void notify_room(server_t *server, int room_id)
+{
+    const room_t *room = &server->rooms[room_id - 1];
+    client_t *owner = find_user_client(server, room->owner_id);
+    if (owner != NULL) {
+        reply(owner, "EVENT ROOM_UPDATED %d %s %d", room_id, room->state, room->member_count);
+    }
+    for (int i = 0; i < room->member_count; i++) {
+        client_t *member = find_user_client(server, room->members[i]);
+        if (member != NULL) {
+            reply(member, "EVENT ROOM_UPDATED %d %s %d", room_id, room->state, room->member_count);
+        }
+    }
+}
+
+static void handle_room_create(server_t *server, client_t *client, char **argv)
+{
+    int questions = parse_id(argv[1]);
+    int seconds = parse_id(argv[2]);
+    if (questions == 0 || questions > ROOM_QUESTION_MAX || seconds < 30 || seconds > 7200) {
+        bad_request(client);
+        return;
+    }
+    if (user_busy(server, client->user_id)) {
+        fail(client, "ROOM_CREATE", "409 CONFLICT ACTIVITY_CONFLICT");
+        return;
+    }
+    if (server->question_count < questions) {
+        fail(client, "ROOM_CREATE", "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
+        return;
+    }
+    if (server->room_count == MAX_ROOMS) {
+        fail(client, "ROOM_CREATE", "503 BUSY LIMIT_EXCEEDED");
+        return;
+    }
+
+    room_t *room = &server->rooms[server->room_count];
+    memset(room, 0, sizeof(*room));
+    room->owner_id = client->user_id;
+    strcpy(room->state, "WAITING");
+    room->question_count = questions;
+    room->duration_sec = seconds;
+    int room_id = ++server->room_count;
+    save_data(server);
+    reply(client, "200 OK ROOM %d", room_id);
+    log_write("INFO", "ROOM_CREATED", "user=%d room=%d questions=%d duration=%d",
+              client->user_id, room_id, questions, seconds);
+}
+
+static void handle_room_list(server_t *server, client_t *client)
+{
+    reply(client, "200 OK ROOMS %d", server->room_count);
+    for (int i = server->room_count - 1; i >= 0; i--) {   // phòng mới nhất trước
+        const room_t *r = &server->rooms[i];
+        reply(client, "ROOM %d %s %s %d %d %d", i + 1, server->users[r->owner_id - 1].username,
+              r->state, r->question_count, r->duration_sec, r->member_count);
+    }
+}
+
+static void handle_room_join(server_t *server, client_t *client, char **argv)
+{
+    int room_id = parse_id(argv[1]);
+    room_t *room = find_room(server, client, "ROOM_JOIN", room_id);
+    if (room == NULL) {
+        return;
+    }
+    if (strcmp(room->state, "WAITING") != 0) {
+        fail(client, "ROOM_JOIN", "409 CONFLICT ROOM_NOT_WAITING");
+        return;
+    }
+    if (member_index(room, client->user_id) >= 0) {
+        reply(client, "200 OK JOINED %d %d", room_id, room->member_count);   // JOIN lặp lại
+        return;
+    }
+    if (user_busy(server, client->user_id)) {
+        fail(client, "ROOM_JOIN", "409 CONFLICT ACTIVITY_CONFLICT");
+        return;
+    }
+    if (room->member_count == ROOM_CAPACITY) {
+        fail(client, "ROOM_JOIN", "409 CONFLICT ROOM_FULL");
+        return;
+    }
+
+    room->members[room->member_count++] = client->user_id;
+    save_data(server);
+    reply(client, "200 OK JOINED %d %d", room_id, room->member_count);
+    log_write("INFO", "ROOM_JOINED", "user=%d room=%d members=%d",
+              client->user_id, room_id, room->member_count);
+    notify_room(server, room_id);
+}
+
+static void handle_room_leave(server_t *server, client_t *client, char **argv)
+{
+    int room_id = parse_id(argv[1]);
+    room_t *room = find_room(server, client, "ROOM_LEAVE", room_id);
+    if (room == NULL) {
+        return;
+    }
+    if (strcmp(room->state, "WAITING") != 0) {
+        fail(client, "ROOM_LEAVE", "409 CONFLICT ROOM_NOT_WAITING");
+        return;
+    }
+    int index = member_index(room, client->user_id);
+    if (index < 0) {
+        fail(client, "ROOM_LEAVE", "403 FORBIDDEN NOT_MEMBER");
+        return;
+    }
+
+    room->members[index] = room->members[--room->member_count];   // đưa người cuối vào chỗ trống
+    save_data(server);
+    reply(client, "200 OK LEFT %d", room_id);
+    log_write("INFO", "ROOM_LEFT", "user=%d room=%d members=%d",
+              client->user_id, room_id, room->member_count);
+    notify_room(server, room_id);
+}
+
+static void handle_room_start(server_t *server, client_t *client, char **argv)
+{
+    int room_id = parse_id(argv[1]);
+    room_t *room = find_room(server, client, "ROOM_START", room_id);
+    if (room == NULL) {
+        return;
+    }
+    if (room->owner_id != client->user_id) {
+        fail(client, "PERMISSION_DENIED", "403 FORBIDDEN NOT_OWNER");
+    } else if (strcmp(room->state, "WAITING") != 0) {
+        fail(client, "ROOM_START", "409 CONFLICT ROOM_NOT_WAITING");
+    } else if (room->member_count == 0) {
+        fail(client, "ROOM_START", "409 CONFLICT ROOM_EMPTY");
+    } else if (server->question_count < room->question_count) {
+        fail(client, "ROOM_START", "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
+    } else {
+        // M4 sẽ tạo bài cho từng thí sinh và phát đề ở bước này.
+        reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 void handle_command(server_t *server, client_t *client, char *line)
 {
@@ -535,6 +712,16 @@ void handle_command(server_t *server, client_t *client, char *line)
         handle_attempt_get(server, client, argv);
     } else if (strcmp(command, "RESULT") == 0) {
         handle_result(server, client, argv);
+    } else if (strcmp(command, "ROOM_CREATE") == 0) {
+        handle_room_create(server, client, argv);
+    } else if (strcmp(command, "ROOM_LIST") == 0) {
+        handle_room_list(server, client);
+    } else if (strcmp(command, "ROOM_JOIN") == 0) {
+        handle_room_join(server, client, argv);
+    } else if (strcmp(command, "ROOM_LEAVE") == 0) {
+        handle_room_leave(server, client, argv);
+    } else if (strcmp(command, "ROOM_START") == 0) {
+        handle_room_start(server, client, argv);
     } else {
         reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
     }

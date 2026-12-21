@@ -223,8 +223,8 @@ class TransportTests(ServerTestCase):
             timeout=5, check=True,
         )
         lines = client.stdout.splitlines()
-        self.assertEqual(lines[0], "200 OK HELP 4")
-        self.assertEqual(lines[5:], ["200 OK PONG"] * 3 + ["200 OK BYE"])
+        self.assertEqual(lines[0], "200 OK HELP 5")
+        self.assertEqual(lines[6:], ["200 OK PONG"] * 3 + ["200 OK BYE"])
         self.assertEqual(client.stderr, "")
 
     def test_cli_forwards_bytes_unchanged(self):
