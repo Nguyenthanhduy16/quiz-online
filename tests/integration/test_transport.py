@@ -216,19 +216,19 @@ class TransportTests(ServerTestCase):
         self.assertEqual(replacement.command("PING"), "200 OK PONG")
 
     def test_cli_sends_piped_commands_and_quits_at_eof(self):
+        # Client gửi nguyên văn; server xử lý cả HELP và lệnh chữ thường.
         client = subprocess.run(
             [BIN / "quiz_client", "127.0.0.1", str(self.port)],
             input="help\nping\n  PING  \nping", capture_output=True, text=True,
             timeout=5, check=True,
         )
         lines = client.stdout.splitlines()
-        self.assertTrue(lines[0].startswith("Commands"))
-        responses = [line for line in lines if line[:3].isdigit()]
-        self.assertEqual(responses, ["200 OK PONG"] * 3 + ["200 OK BYE"])
+        self.assertEqual(lines[0], "200 OK HELP 4")
+        self.assertEqual(lines[5:], ["200 OK PONG"] * 3 + ["200 OK BYE"])
         self.assertEqual(client.stderr, "")
 
-    def test_cli_waits_for_all_questions_before_next_command(self):
-        # NET-01, PRA-01: tách header và câu hỏi thành các lần gửi riêng.
+    def test_cli_forwards_bytes_unchanged(self):
+        # NET-01: client không tự sửa lệnh hay đợi phản hồi, in đúng từng byte nhận được.
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -240,22 +240,20 @@ class TransportTests(ServerTestCase):
             ) as client:
                 try:
                     client.stdin.write(b"practice\nquit\n")
-                    client.stdin.flush()
+                    client.stdin.close()
                     conn, _ = listener.accept()
                     with conn, conn.makefile("rb") as requests:
                         conn.settimeout(3)
-                        self.assertEqual(requests.readline(), b"PRACTICE\n")
-                        header = b"200 OK ATTEMPT 1 ACTIVE 300 2\n"
-                        first = b"Q 8 - First question?|a|b|c|d\n"
-                        second = b"Q 3 - Second question?|a|b|c|d\n"
-                        conn.sendall(header + first)
-                        self.assertFalse(select.select([conn], [], [], 0.2)[0])
-                        conn.sendall(second)
+                        self.assertEqual(requests.readline(), b"practice\n")
+                        self.assertEqual(requests.readline(), b"quit\n")
+                        self.assertEqual(requests.readline(), b"\n")       # hết stdin
                         self.assertEqual(requests.readline(), b"QUIT\n")
-                        conn.sendall(b"200 OK BYE\n")
-                    output, errors = client.communicate(timeout=3)
-                    self.assertEqual(client.returncode, 0, errors)
-                    self.assertEqual(output, header + first + second + b"200 OK BYE\n")
+                        reply = b"200 OK ATTEMPT 1 ACTIVE 300 1\nQ 8 - Question?|a|b|c|d\n200 OK BYE\n"
+                        conn.sendall(reply[:10])
+                        conn.sendall(reply[10:])
+                    output = client.stdout.read()   # tới khi client thoát
+                    self.assertEqual(client.wait(timeout=3), 0)
+                    self.assertEqual(output, reply)
                 finally:
                     if client.poll() is None:
                         client.kill()
@@ -280,7 +278,7 @@ class TransportTests(ServerTestCase):
                         self.assertEqual(client.stdout.readline(), "EVENT ROOM_FINISHED 7\n")
                         client.stdin.write("quit\n")
                         client.stdin.flush()
-                        self.assertEqual(connection.recv(64), b"QUIT\n")
+                        self.assertEqual(connection.recv(64), b"quit\n")
                         connection.sendall(b"200 OK BYE\n")
                     _, errors = client.communicate(timeout=3)
                     self.assertEqual(client.returncode, 0, errors)

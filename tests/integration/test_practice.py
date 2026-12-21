@@ -1,7 +1,5 @@
 """Integration test luyện tập qua TCP (PRA-01..03, SUB-01..03, ACL-03, DATA-02/04, LOG-01)."""
 import os
-import pty
-import select
 import subprocess
 import time
 
@@ -46,66 +44,63 @@ class PracticeTestCase(transport.ServerTestCase):
         return int(parts[3]), header, lines, questions
 
 
-class PracticeCliTests(PracticeTestCase):
+class CliTestCase(PracticeTestCase):
     BANK_SIZE = 10   # luôn có mã câu 1..10, dù thứ tự ngẫu nhiên
 
     def start_cli(self):
-        self.master, slave = pty.openpty()
-        self.addCleanup(os.close, self.master)
-        try:
-            client = subprocess.Popen(
-                [transport.BIN / "quiz_client", "127.0.0.1", str(self.port)],
-                stdin=slave, stdout=slave, stderr=slave,
-            )
-        finally:
-            os.close(slave)
-        self.addCleanup(client.wait, timeout=3)
-        self.addCleanup(client.terminate)
-        self.prompt()
-        self.prompt("register alice 12345678")
-        self.assertIn("LOGGED_IN", self.prompt("login alice 12345678"))
+        """Chạy quiz_client qua pipe; client in nguyên văn dòng server gửi."""
+        self.cli = subprocess.Popen(
+            [transport.BIN / "quiz_client", "127.0.0.1", str(self.port)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+        )
+        self.cli_pending = b""
+        self.addCleanup(self.cli.wait, timeout=3)
+        self.addCleanup(self.cli.kill)
+        self.send_cli("register alice 12345678")
+        self.assertTrue(self.read_cli().startswith("200 OK REGISTERED "))
+        self.send_cli("login alice 12345678")
+        self.assertTrue(self.read_cli().startswith("200 OK LOGGED_IN "))
 
-    def prompt(self, command=None):
-        if command:
-            os.write(self.master, (command + "\n").encode())
-        data = bytearray()
-        limit = time.monotonic() + 5
-        while not data.endswith(b"> "):
-            ready, _, _ = select.select([self.master], [], [], max(0, limit - time.monotonic()))
-            self.assertTrue(ready, data)
-            data.extend(os.read(self.master, 4096))
-        return data.decode().replace("\r", "")
+    def send_cli(self, line):
+        self.cli.stdin.write((line + "\n").encode())
 
-    def test_display_questions_saved_choices_and_score(self):
-        # PRA-01/02, SUB-01: một câu đúng, một câu sai và tám câu bỏ trống.
+    def read_cli(self, timeout=5):
+        """Đọc một dòng client in ra; báo lỗi nếu quá timeout giây không có gì."""
+        limit = time.monotonic() + timeout
+        while b"\n" not in self.cli_pending:
+            ready, _, _ = transport.select.select([self.cli.stdout], [], [],
+                                                  max(0, limit - time.monotonic()))
+            self.assertTrue(ready, "CLI printed nothing")
+            chunk = os.read(self.cli.stdout.fileno(), 4096)
+            self.assertTrue(chunk, "CLI exited")
+            self.cli_pending += chunk
+        line, self.cli_pending = self.cli_pending.split(b"\n", 1)
+        return line.decode()
+
+
+class PracticeCliTests(CliTestCase):
+    def test_cli_shows_questions_and_score(self):
+        # PRA-01/02, SUB-01 qua CLI: lệnh chữ thường, đề và điểm in nguyên văn.
         self.start_cli()
-        quiz = self.prompt("practice")
-        self.assertIn("Bài 1 · Đang làm · 10 câu · Còn 05:00", quiz)
-        for i in range(1, 11):
-            self.assertIn(f"Câu {i}  Câu hỏi số {i} về socket?", quiz)
-            for letter in "ABCD":
-                self.assertIn(f"  {letter}. Lựa chọn {i}{letter}\n", quiz)
-        self.assertNotIn("đã chọn", quiz)
-        self.assertIn("Câu 1 · Đã lưu A", self.prompt("answer 1 1 A"))
-        self.assertIn("Câu 2 · Đã lưu B", self.prompt("answer 1 2 B"))
-        self.prompt("answer 1 3 A")
-        self.assertIn("Câu 3 · Đã bỏ chọn", self.prompt("answer 1 3 -"))
-        saved = self.prompt("attempt_get 1")
-        self.assertIn("Câu 1 [đã chọn A]", saved)
-        self.assertIn("Câu 2 [đã chọn B]", saved)
-        self.assertNotIn("Câu 3 [đã chọn", saved)
-        for command in ("submit 1", "result 1", "attempt_list"):
-            self.assertIn("Bài 1 · Đã nộp · Đúng 1/10 câu", self.prompt(command))
+        self.send_cli("practice")
+        self.assertEqual(self.read_cli(), "200 OK ATTEMPT 1 ACTIVE 300 10")
+        questions = [self.read_cli() for _ in range(10)]
+        self.assertEqual(sorted(int(line.split()[1]) for line in questions), list(range(1, 11)))
+        self.send_cli("answer 1 1 A")
+        self.assertEqual(self.read_cli(), "200 OK SAVED 1 1 A")
+        self.send_cli("submit 1")
+        self.assertEqual(self.read_cli(), "200 OK FINAL 1 SUBMITTED 1/10")
 
-    def test_display_expiry_at_prompt(self):
-        # PRA-03: nhận event trên terminal ngay cả khi chưa gõ lệnh tiếp.
+    def test_cli_shows_expiry_without_input(self):
+        # PRA-03: event hiện ra dù người dùng chưa gõ lệnh tiếp.
         self.SERVER = transport.BIN / "quiz_server_short"
         self.stop_server()
         self.start_server()
         self.start_cli()
-        self.prompt("practice")
-        self.assertIn("Bài 1 · Hết giờ · Đúng 0/10 câu", self.prompt())
-        self.assertIn("200 OK PONG", self.prompt("ping"))
+        self.send_cli("practice")
+        for _ in range(11):
+            self.read_cli()
+        self.assertEqual(self.read_cli(), "EVENT RESULT 1 EXPIRED 0/10")
 
 
 class PracticeTests(PracticeTestCase):
