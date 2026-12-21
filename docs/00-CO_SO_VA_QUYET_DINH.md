@@ -35,14 +35,14 @@ Các thông số, command, schema và quy tắc thi trong các spec là thiết 
 | ADR-02 | TCP/IPv4, một kết nối dài cho mỗi client | Lệnh, bài thi và event cần đúng thứ tự; thể hiện rõ xử lý truyền dòng |
 | ADR-03 | Một luồng duy nhất dùng `poll()` + socket nonblocking | Quản lý phòng/timer tập trung, không cần mutex; `poll()` có trong notes và không có giới hạn `FD_SETSIZE` của `select()` |
 | ADR-04 | Giao thức text theo dòng UTF-8, kết thúc `\n`, response `<CODE> <STATUS> [...]` như bài GK | Dễ đọc, test được bằng `nc`, không cần thư viện JSON. Đổi lại nội dung câu hỏi không được chứa `\|` hoặc xuống dòng. Thay cho định dạng 4 byte độ dài + JSON của v1 |
-| ADR-05 | Client CLI dùng `poll()` cho socket và stdin | Có thể nhận đề/kết quả khi người dùng đang ở prompt; không cần chờ GUI để hoàn thành đề |
-| ADR-06 | SQLite cho tài khoản, phòng và bài thi | Transaction phục vụ nộp bài một lần và giữ lịch sử; không cần dịch vụ DB riêng |
+| ADR-05 | Client CLI dùng `poll()` cho socket và stdin, chỉ chuyển tiếp byte hai chiều | Có thể nhận đề/kết quả khi người dùng chưa gõ gì. Mọi xử lý lệnh (kể cả chữ thường, HELP) nằm ở server, client không cần biết giao thức |
+| ADR-06 | Dữ liệu trong mảng RAM của server, lưu ra file text (`users.txt`, `attempts.txt`, `rooms.txt`) sau mỗi thay đổi | Không cần thư viện DB; một luồng nên không cần transaction. Ghi `.tmp` rồi `rename` để không để lại file ghi dở. Đổi lại giới hạn số bản ghi cố định và mỗi lần lưu ghi lại cả file. Thay cho SQLite của v2 |
 | ADR-07 | OpenSSL libcrypto, PBKDF2-HMAC-SHA256 10000 vòng, chạy trong luồng chính | Không lưu mật khẩu rõ. Mỗi lần băm vài mili giây nên không cần thread riêng. Thay cho thiết kế 600000 vòng + worker của v1 |
 | ADR-08 | Không dùng framework web làm đường truyền chính | Bản đầu có client/server trực tiếp bằng socket để trình bày rõ các kỹ thuật của môn học |
 
-Dependency: GCC, Make, SQLite3 development library và OpenSSL development library (libcrypto). Python 3 chỉ dùng cho integration test.
+Dependency: GCC, Make và OpenSSL development library (libcrypto). Python 3 chỉ dùng cho integration test.
 
-TLS chưa nằm trong bản v1. TCP thuần chỉ dùng cho môi trường lab với tài khoản thử nghiệm; việc hash mật khẩu trong DB không mã hóa lưu lượng đăng nhập. Nếu triển khai qua mạng không tin cậy, cần bổ sung TLS và kiểm thử trước khi sử dụng tài khoản thật.
+TLS chưa nằm trong bản v1. TCP thuần chỉ dùng cho môi trường lab với tài khoản thử nghiệm; việc hash mật khẩu trong file dữ liệu không mã hóa lưu lượng đăng nhập. Nếu triển khai qua mạng không tin cậy, cần bổ sung TLS và kiểm thử trước khi sử dụng tài khoản thật.
 
 ## 4. Các giả định nghiệp vụ để có thể triển khai
 

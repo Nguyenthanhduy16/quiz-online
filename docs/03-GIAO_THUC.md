@@ -1,4 +1,4 @@
-# Đặc tả giao thức Quiz Protocol v2 (text theo dòng)
+# Đặc tả giao thức Quiz Protocol v3 (text theo dòng)
 
 ## 1. Transport và định dạng dòng
 
@@ -6,7 +6,7 @@
 - Mỗi thông điệp là **một dòng văn bản UTF-8 kết thúc bằng `\n`**. Bên nhận chấp nhận cả `\r\n` và bỏ `\r` ở cuối dòng.
 - Một lần `recv()` có thể chứa một phần dòng hoặc nhiều dòng. Bên nhận gom byte vào bộ đệm riêng của từng kết nối, chỉ xử lý khi đã gặp `\n`, phần còn dư giữ lại cho lần sau.
 - Các phần trong dòng cách nhau bởi một hoặc nhiều dấu cách/tab. Riêng dòng câu hỏi `Q` dùng thêm `|` để tách nội dung vì nội dung có dấu cách (mục 5).
-- Tên lệnh viết HOA và phân biệt hoa thường. Client CLI tự đổi từ đầu tiên người dùng gõ sang chữ hoa trước khi gửi.
+- Tên lệnh viết HOA trong tài liệu nhưng server **không phân biệt hoa thường** (`login`, `Login`, `LOGIN` như nhau). Tham số giữ nguyên. Client CLI gửi nguyên văn những gì người dùng gõ.
 - Dòng rỗng (chỉ có dấu cách) bị bỏ qua, không có response.
 
 Giới hạn:
@@ -19,7 +19,7 @@ Giới hạn:
 Ví dụ trên đường truyền, client gõ `login alice 12345678`:
 
 ```text
-C → S:  LOGIN alice 12345678\n
+C → S:  login alice 12345678\n
 S → C:  200 OK LOGGED_IN 1 alice\n
 ```
 
@@ -43,9 +43,9 @@ Mỗi lệnh nhận đúng một **response**. Dòng đầu có dạng:
 | 503 | BUSY | Quá giới hạn tài nguyên của server |
 
 - Response lỗi luôn có **một mã lý do** viết HOA ngay sau status, ví dụ `409 CONFLICT USERNAME_TAKEN`. Client xử lý theo code và mã lý do, không phân tích câu chữ.
-- Response thành công có thể kèm **khối dữ liệu**: tham số cuối cùng của dòng đầu là số dòng N, ngay sau đó là đúng N dòng dữ liệu. Các dòng đầu có khối là `200 OK ROOMS`, `200 OK ATTEMPTS`, `200 OK RESULTS`, `200 OK ATTEMPT` và `EVENT EXAM_STARTED`.
+- Response thành công có thể kèm **khối dữ liệu**: tham số cuối cùng của dòng đầu là số dòng N, ngay sau đó là đúng N dòng dữ liệu. Các dòng đầu có khối là `200 OK HELP`, `200 OK ROOMS`, `200 OK ATTEMPTS`, `200 OK RESULTS`, `200 OK ATTEMPT` và `EVENT EXAM_STARTED`.
 - Server ghi toàn bộ một response (dòng đầu + khối dữ liệu) vào bộ đệm gửi trong một lần xử lý, nên không có dòng nào khác chen vào giữa.
-- Server xử lý các lệnh của một kết nối theo đúng thứ tự nhận. Client CLI chính thức chỉ gửi lệnh tiếp theo sau khi nhận response của lệnh trước.
+- Server xử lý các lệnh của một kết nối theo đúng thứ tự nhận, nên client có thể gửi nhiều lệnh liền nhau và nhận response theo đúng thứ tự đó.
 
 **Event** là dòng do server chủ động gửi, luôn bắt đầu bằng `EVENT`:
 
@@ -63,6 +63,7 @@ Cột "Khi nào được dùng" tóm tắt điều kiện; quy tắc nghiệp v�
 | --- | --- | --- |
 | `PING` | `200 OK PONG` | Mọi lúc |
 | `QUIT` | `200 OK BYE` rồi server đóng kết nối | Mọi lúc; không rời phòng/hủy bài |
+| `HELP` | `200 OK HELP <N>` + N dòng mô tả lệnh | Mọi lúc |
 | `REGISTER <username> <password>` | `200 OK REGISTERED <user_id>` | Chưa đăng nhập; đăng ký không tự đăng nhập |
 | `LOGIN <username> <password>` | `200 OK LOGGED_IN <user_id> <username>` | Chưa đăng nhập |
 | `LOGOUT` | `200 OK LOGGED_OUT` | Đã đăng nhập; không hủy bài/phòng |
@@ -86,11 +87,15 @@ Quy tắc tham số:
 - Số nguyên (ID, số câu, giây) viết thập phân, không dấu, không có số 0 ở đầu; ngoài miền thì trả `400 BAD_REQUEST INVALID_ARGUMENT`.
 - Thừa hoặc thiếu tham số trả `400 BAD_REQUEST INVALID_ARGUMENT`. Lệnh không tồn tại trả `400 BAD_REQUEST UNKNOWN_COMMAND`.
 
-Từ M2/P2-02, server cài đặt `PING`, `QUIT`, `REGISTER`, `LOGIN`, `LOGOUT`, `PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`. Các lệnh phòng trả `401 UNAUTHORIZED AUTH_REQUIRED` với khách và `400 BAD_REQUEST UNKNOWN_COMMAND` với người đã đăng nhập cho đến M3/M4.
+M3 hỗ trợ ROOM_CREATE, ROOM_LIST, ROOM_JOIN và ROOM_LEAVE. Khách gọi lệnh phòng nhận `401 UNAUTHORIZED AUTH_REQUIRED`. ROOM_START kiểm tra mã phòng, quyền chủ phòng, trạng thái WAITING, số thành viên và ngân hàng câu hỏi. Khi đủ điều kiện, lệnh vẫn trả `400 BAD_REQUEST UNKNOWN_COMMAND` đến khi M4 triển khai phát đề. ROOM_RESULTS cũng thuộc M4.
+
+- Tạo phòng với 1–50 câu và 30–7200 giây, ngân hàng phải có đủ số câu. Mỗi phòng tối đa 32 thí sinh; server lưu tối đa 500 phòng. Dùng `503 BUSY LIMIT_EXCEEDED` khi hết chỗ lưu phòng và `409 CONFLICT ROOM_FULL` khi phòng đủ người.
+- Mỗi tài khoản chỉ được tổ chức, tham gia một phòng chưa kết thúc hoặc làm một bài luyện tập. Vi phạm trả `409 CONFLICT ACTIVITY_CONFLICT`, kể cả chủ phòng tự JOIN. JOIN lại cùng phòng WAITING trả JOINED với số thành viên hiện tại, không phát thêm event.
+- Sau JOIN hoặc LEAVE thành công, server gửi phản hồi cho người thao tác trước, rồi gửi ROOM_UPDATED cho chủ phòng và các thành viên hiện có đang online. Người vừa rời chỉ nhận LEFT. LEAVE khi chưa tham gia trả `403 FORBIDDEN NOT_MEMBER`.
 
 Quy tắc riêng của các lệnh bài làm:
 
-- `PRACTICE` tạo bài 10 câu, 300 giây. Đang có hoạt động chưa kết thúc (ở M2: bài luyện tập ACTIVE) trả `409 CONFLICT ACTIVITY_CONFLICT`; ngân hàng có dưới 10 câu active trả `409 CONFLICT QUESTION_BANK_INSUFFICIENT`. Quá số bài ACTIVE server theo dõi được (2048) trả `503 BUSY LIMIT_EXCEEDED`.
+- `PRACTICE` tạo bài 10 câu, 300 giây. Đang có hoạt động chưa kết thúc (ở M2: bài luyện tập ACTIVE) trả `409 CONFLICT ACTIVITY_CONFLICT`; ngân hàng có dưới 10 câu trả `409 CONFLICT QUESTION_BANK_INSUFFICIENT`. Server đã lưu đủ 5000 bài thì trả `503 BUSY LIMIT_EXCEEDED`.
 - Với mọi lệnh có `<attempt_id>`: bài không tồn tại trả `404 NOT_FOUND ATTEMPT_NOT_FOUND`, bài của người khác trả `403 FORBIDDEN NOT_OWNER`.
 - `ANSWER` với `question_id` không thuộc bài trả `400 BAD_REQUEST INVALID_ARGUMENT`. Bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
 - `RESULT` với bài còn ACTIVE trả `409 CONFLICT RESULT_NOT_AVAILABLE`, bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
@@ -100,8 +105,8 @@ Quy tắc riêng của các lệnh bài làm:
 
 | Dòng | Dùng trong | Ý nghĩa |
 | --- | --- | --- |
-| `ROOM <room_id> <owner> <state> <question_count> <duration_sec> <member_count>` | `ROOM_LIST` | `state` là WAITING, RUNNING hoặc FINISHED. Trả tối đa 50 phòng mới nhất, `room_id` giảm dần |
-| `ATTEMPT <attempt_id> <mode> <room_id\|-> <status> <score>` | `ATTEMPT_LIST` | `mode` là PRACTICE hoặc ROOM. Trả tối đa 50 bài mới nhất |
+| `ROOM <room_id> <owner> <state> <question_count> <duration_sec> <member_count>` | `ROOM_LIST` | `state` là WAITING, RUNNING hoặc FINISHED. Trả mọi phòng, `room_id` giảm dần |
+| `ATTEMPT <attempt_id> <mode> <room_id\|-> <status> <score>` | `ATTEMPT_LIST` | `mode` là PRACTICE hoặc ROOM. Trả mọi bài của mình, mới nhất trước |
 | `R <username> <status> <score>` | `ROOM_RESULTS` | Sắp theo username |
 | `Q <question_id> <saved_choice\|-> <text>\|<A>\|<B>\|<C>\|<D>` | Khối bài làm | Câu hỏi công khai, không có đáp án đúng |
 
@@ -117,7 +122,7 @@ Q <question_id> <saved_choice|-> <text>|<A>|<B>|<C>|<D>     (N dòng)
 ```
 
 - `remaining_sec` tính bằng đồng hồ monotonic của server, làm tròn xuống; bằng 0 với bài đã kết thúc.
-- Nội dung câu hỏi và lựa chọn không chứa `|`, `\r`, `\n`; server kiểm tra điều này khi nạp ngân hàng câu hỏi.
+- Nội dung câu hỏi và lựa chọn không chứa `|`, `\r`, `\n` vì file câu hỏi dùng chính các ký tự này để tách trường và dòng.
 - Không có lệnh hay response nào gửi đáp án đúng cho client.
 
 Ví dụ:
@@ -133,7 +138,7 @@ Q 12 B Hàm nào chờ nhiều socket cùng lúc?|recv|poll|bind|listen
 `SUBMIT` chốt bài bằng các đáp án đã lưu bằng `ANSWER`. Client không gửi lại toàn bộ đáp án.
 
 1. Kiểm tra bài thuộc người đang đăng nhập, nếu không trả `403 FORBIDDEN NOT_OWNER` hoặc `404 NOT_FOUND ATTEMPT_NOT_FOUND`.
-2. Bài ACTIVE và trước deadline: chấm, chuyển SUBMITTED trong một transaction, trả `200 OK FINAL <id> SUBMITTED <score>`. Luyện tập có điểm ngay; bài phòng trả `PENDING` cho đến khi phòng FINISHED.
+2. Bài ACTIVE và trước deadline: chấm, chuyển SUBMITTED, ghi file rồi trả `200 OK FINAL <id> SUBMITTED <score>`. Luyện tập có điểm ngay; bài phòng trả `PENDING` cho đến khi phòng FINISHED.
 3. Bài luyện tập ACTIVE nhưng đã tới deadline: chấm bằng đáp án đã lưu, chuyển EXPIRED, trả `200 OK FINAL <id> EXPIRED <score>` rồi gửi `EVENT RESULT`. Nếu vòng timer đã chốt bài, SUBMIT chỉ trả lại FINAL như bước 4.
 4. Bài đã SUBMITTED/EXPIRED: trả lại đúng dòng FINAL cũ, không chấm lại. Client có thể gửi lại SUBMIT khi mất response.
 5. Bài ABORTED: trả `409 CONFLICT ATTEMPT_ABORTED`.
@@ -145,9 +150,9 @@ Q 12 B Hàm nào chờ nhiều socket cùng lúc?|recv|poll|bind|listen
 | Event | Người nhận và thời điểm |
 | --- | --- |
 | `EVENT ROOM_UPDATED <room_id> <state> <member_count>` | Chủ phòng và thành viên đang online khi JOIN, LEAVE, START, kết thúc |
-| `EVENT EXAM_STARTED <room_id> <attempt_id> <status> <remaining_sec> <N>` + N dòng `Q` | Từng thí sinh đang online, sau khi START commit |
+| `EVENT EXAM_STARTED <room_id> <attempt_id> <status> <remaining_sec> <N>` + N dòng `Q` | Từng thí sinh đang online, sau khi START tạo xong bài |
 | `EVENT RESULT <attempt_id> <status> <correct>/<total>` | Chủ bài đang online: luyện tập hết giờ, hoặc mọi thí sinh khi phòng kết thúc (kể cả người đã nộp sớm) |
-| `EVENT ROOM_FINISHED <room_id>` | Chủ phòng và thành viên đang online sau khi cả phòng đã commit |
+| `EVENT ROOM_FINISHED <room_id>` | Chủ phòng và thành viên đang online sau khi cả phòng đã chấm xong |
 
 `EXAM_STARTED` có dạng:
 
@@ -167,10 +172,10 @@ Server không lưu event cho người offline. Khi đăng nhập lại, client d
 | 403 | `NOT_OWNER`, `NOT_MEMBER` |
 | 404 | `ROOM_NOT_FOUND`, `ATTEMPT_NOT_FOUND` |
 | 409 | `ALREADY_LOGGED_IN`, `USERNAME_TAKEN`, `SESSION_EXISTS`, `ACTIVITY_CONFLICT`, `ROOM_NOT_WAITING`, `ROOM_FULL`, `ROOM_EMPTY`, `ROOM_NOT_FINISHED`, `ATTEMPT_FINALIZED`, `ATTEMPT_ABORTED`, `DEADLINE_EXCEEDED`, `RESULT_NOT_AVAILABLE`, `QUESTION_BANK_INSUFFICIENT` |
-| 500 | `STORAGE_ERROR`, `INTERNAL_ERROR` |
+| 500 | `INTERNAL_ERROR` |
 | 503 | `LIMIT_EXCEEDED` |
 
-Sai username và sai mật khẩu đều trả `401 UNAUTHORIZED INVALID_CREDENTIALS`. Khi server đã đủ 128 kết nối, kết nối mới nhận `503 BUSY LIMIT_EXCEEDED` rồi bị đóng. Response lỗi không chứa SQL, đường dẫn hay dữ liệu nội bộ.
+Server kiểm tra một lệnh theo thứ tự: tên lệnh không tồn tại trả `400 BAD_REQUEST UNKNOWN_COMMAND`; sai số tham số trả `400 BAD_REQUEST INVALID_ARGUMENT`; lệnh cần đăng nhập mà chưa đăng nhập trả `401 UNAUTHORIZED AUTH_REQUIRED`; sau đó mới tới kiểm tra riêng của từng lệnh. Sai username và sai mật khẩu đều trả `401 UNAUTHORIZED INVALID_CREDENTIALS`. Khi server đã đủ 128 kết nối, kết nối mới nhận `503 BUSY LIMIT_EXCEEDED` rồi bị đóng. Response lỗi không chứa đường dẫn hay dữ liệu nội bộ. Lỗi ghi file không làm lệnh thất bại: server ghi log `STORAGE_ERROR` và giữ dữ liệu trong RAM ([đặc tả dữ liệu](04-DU_LIEU.md#5-lưu-và-lỗi-ghi-file)).
 
 ## 9. Ví dụ phiên thi
 
@@ -182,6 +187,7 @@ S → LOGIN student studpass1           S ← 200 OK LOGGED_IN 2 student
 H → ROOM_CREATE 10 300                H ← 200 OK ROOM 12
 S → ROOM_JOIN 12                      S ← 200 OK JOINED 12 1
                                       H ← EVENT ROOM_UPDATED 12 WAITING 1
+                                      S ← EVENT ROOM_UPDATED 12 WAITING 1
 H → ROOM_START 12                     H ← 200 OK STARTED 12 300
                                       S ← EVENT EXAM_STARTED 12 41 ACTIVE 300 10
                                       S ← Q 7 - ... (10 dòng)

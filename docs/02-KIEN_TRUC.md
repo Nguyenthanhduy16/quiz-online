@@ -1,4 +1,4 @@
-# Đặc tả kiến trúc v2
+# Đặc tả kiến trúc v3
 
 ## 1. Thành phần và luồng dữ liệu
 
@@ -7,13 +7,14 @@ flowchart LR
     C[Client CLI / poll stdin + socket] <-->|TCP / text theo dòng| N[Server / một luồng poll]
     N --> H[commands.c / tách lệnh + kiểm tra quyền]
     H --> A[auth.c / băm mật khẩu]
-    H --> D[(SQLite / db.c)]
+    H --> D[(Mảng trong server_t)]
+    D --> S[storage.c / users.txt, attempts.txt, rooms.txt]
     N --> T[Kiểm tra hết giờ mỗi vòng poll]
     T --> D
     H --> L[log.c / file log văn bản]
 ```
 
-Server chạy **một luồng duy nhất**. Luồng này sở hữu mọi socket, phiên đăng nhập, trạng thái phòng/bài và kết nối SQLite, nên không cần mutex: hai lệnh không bao giờ chạy song song, ví dụ hai người cùng JOIN chỗ cuối cùng thì người được xử lý trước thắng.
+Server chạy **một luồng duy nhất**. Luồng này sở hữu mọi socket, phiên đăng nhập và toàn bộ dữ liệu tài khoản/phòng/bài (mảng trong `server_t`), nên không cần mutex: hai lệnh không bao giờ chạy song song, ví dụ hai người cùng JOIN chỗ cuối cùng thì người được xử lý trước thắng.
 
 `poll()` cho biết socket nào sẵn sàng; mọi socket đặt nonblocking để `recv`/`send`/`accept` không bao giờ làm cả server đứng chờ một client.
 
@@ -24,35 +25,35 @@ quiz-online/
   Makefile
   include/quiz/
     common.h             # hằng số chung, line_buffer, hàm mạng nhỏ
-    server.h             # client_t, server_t, reply/send_event
-    commands.h  auth.h  db.h  log.h  questions.h  attempts.h
+    server.h             # client_t, user_t, attempt_t, room_t, server_t, reply
+    commands.h  auth.h  storage.h  log.h  questions.h  attempts.h
   src/common/
-    common.c             # set_nonblocking, now_ms, line_buffer_append/take_line
+    common.c             # set_nonblocking, send_all, now_ms, line_buffer
   src/server/
-    main.c               # đọc tham số, mở log + DB, tạo listener, gọi server_run
-    server.c             # vòng poll: accept, recv, send, đóng kết nối, timer
-    commands.c           # handle_command: tách token, gọi handle_<lệnh>
+    main.c               # đọc tham số, nạp câu hỏi + dữ liệu, tạo listener, gọi server_run
+    server.c             # vòng poll: accept, recv, send, đóng kết nối
+    commands.c           # handle_command → handle_<lệnh>: tài khoản, bài làm, phòng, hết giờ
+    storage.c            # đọc/ghi users.txt, attempts.txt, rooms.txt
     auth.c               # kiểm tra username/password, PBKDF2 có salt
-    db.c                 # mở SQLite, chọn câu hỏi không lặp, tạo bảng, transaction, các câu truy vấn
-    questions.c          # đọc/kiểm tra file câu hỏi
-    attempts.c           # quy tắc deadline/điểm (nhận now), bảng deadline trong RAM
+    questions.c          # đọc file câu hỏi
+    attempts.c           # quy tắc deadline/điểm (nhận now)
     log.c                # log_write: một dòng văn bản cho mỗi sự kiện
   src/client/
-    client.c             # poll stdin + socket, gửi dòng lệnh, in response/event
+    client.c             # poll stdin + socket, chuyển tiếp byte hai chiều
   data/questions.sample.txt
-  tests/unit/            # C: line_buffer, auth, db
+  tests/unit/            # C: line_buffer, auth, storage, questions, attempts
   tests/integration/     # Python stdlib: client TCP, nhiều kết nối
   docs/
 ```
 
-Các mốc sau thêm handler vào `commands.c` và truy vấn vào `db.c`. Khi một file vượt khoảng 600 dòng, tách theo chức năng, ví dụ `room.c`, `attempt.c`.
+Mọi lệnh đi theo một luồng: `handle_command → handle_<lệnh>` kiểm tra tham số, quyền và trạng thái trên các mảng trong `server_t`, sửa mảng, gọi `save_data()` để ghi file, rồi `reply()`. PRACTICE, ROOM_CREATE và ROOM_JOIN dùng chung `user_busy` để bảo đảm mỗi người một hoạt động. Khi JOIN hoặc LEAVE, server gửi `EVENT ROOM_UPDATED` cho chủ phòng và các thành viên đang online.
 
 ## 3. Vòng lặp server
 
 ### Khởi động
 
-1. Đọc `--host`, `--port`, `--db`, `--log`.
-2. Mở file log, mở SQLite, tạo bảng nếu chưa có và chạy bước khôi phục sau restart. M2 cài bước 3 của [recovery](04-DU_LIEU.md#8-khởi-động-lại-và-mất-kết-nối) (practice ACTIVE thành ABORTED) vì bảng deadline trong RAM không còn sau restart; phần phòng làm ở M5.
+1. Đọc `--host`, `--port`, `--data`, `--questions`, `--log`.
+2. Tạo thư mục dữ liệu, mở file log, đọc file câu hỏi rồi đọc `users.txt`, `attempts.txt`, `rooms.txt`. Bài ACTIVE của lần chạy trước chuyển ABORTED vì deadline chỉ có trong RAM ([recovery](04-DU_LIEU.md#8-khởi-động-lại-và-mất-kết-nối)). Lỗi ở bước nào thì dừng.
 3. `signal(SIGPIPE, SIG_IGN)` để `send` vào socket đã đóng trả lỗi thay vì giết server. SIGINT/SIGTERM chỉ đặt cờ `stopping`.
 4. `socket`, `SO_REUSEADDR`, `bind`, `listen`, đặt listener nonblocking.
 
@@ -82,9 +83,8 @@ typedef struct {
     char peer[32];                       // "ip:port" để ghi log
     line_buffer in;                      // dữ liệu nhận chưa đủ dòng
     char *out; size_t out_len;           // dữ liệu chờ gửi (cấp phát 256 KiB)
-    int user_id;                         // 0: khách
-    char username[33];
     int closing;                         // 1: gửi nốt out rồi đóng (sau QUIT)
+    int user_id;                         // 0: khách
 } client_t;
 ```
 
@@ -97,22 +97,23 @@ typedef struct {
 
 ### Gửi
 
-- `reply()` và `send_event()` chỉ nối chuỗi vào `out` rồi quay về, không gọi `send` trực tiếp. Nhờ vậy handler không bao giờ bị chặn bởi một client đọc chậm.
+- `reply()` chỉ nối chuỗi vào `out` rồi quay về, không gọi `send` trực tiếp. Nhờ vậy handler không bao giờ bị chặn bởi một client đọc chậm.
 - Khi `poll` báo POLLOUT, `write_client` gọi `send` với phần còn lại; `send` gửi được bao nhiêu thì dời phần còn lại về đầu `out`. `EAGAIN` thì chờ POLLOUT lần sau.
-- Nếu thêm dữ liệu làm `out` vượt 256 KiB (client không chịu đọc), ghi log `SLOW_CLIENT` và đóng client đó; dữ liệu bài thi vẫn còn trong DB.
+- Nếu thêm dữ liệu làm `out` vượt 256 KiB (client không chịu đọc), ghi log `SLOW_CLIENT`, bỏ phần chưa gửi và đóng client đó; dữ liệu bài thi vẫn còn trên server.
+- Kết nối đang đóng (`closing`) không nhận thêm dữ liệu gửi và không còn giữ phiên đăng nhập.
 
 ## 5. Thời gian và hết giờ
 
-- `now_ms()` đọc `CLOCK_MONOTONIC` để tính deadline; thời điểm hiển thị/lưu DB dùng `CLOCK_REALTIME`.
+- `now_ms()` đọc `CLOCK_MONOTONIC` để tính deadline; thời điểm ghi log dùng `CLOCK_REALTIME`.
 - Hàm nghiệp vụ liên quan deadline nhận `now` qua tham số thay vì tự đọc đồng hồ, nên unit test truyền thời gian giả để kiểm tra đúng biên `deadline - 1`, `deadline`, `deadline + 1`.
-- Deadline monotonic của mỗi bài ACTIVE nằm trong `server_t.timers` (mảng tối đa 2048 phần tử `{attempt_id, user_id, deadline_ms}`). Thêm vào bảng sau khi transaction tạo bài commit, xóa khỏi bảng sau khi bài được chốt. DB lưu `started_at_ms`/`ends_at_ms` bằng giờ thực chỉ để xem lại lịch sử.
-- `poll` timeout tối đa 1 giây và `check_deadlines` chạy sau mỗi vòng, nên bài/phòng được chốt trong khoảng 1 giây sau deadline mà không cần client gửi gì. Handler `ANSWER`/`SUBMIT` vẫn tự so `now` với deadline, không chỉ dựa vào timer.
+- Deadline monotonic là trường `deadline_ms` của chính bài làm (`attempt_t`) và không được ghi ra file.
+- `poll` timeout tối đa 1 giây và `check_deadlines` (trong `commands.c`) duyệt các bài ACTIVE sau mỗi vòng, nên bài được chốt trong khoảng 1 giây sau deadline mà không cần client gửi gì. Handler `ANSWER`/`SUBMIT` vẫn tự so `now` với deadline.
 
-## 6. Mật khẩu và SQLite
+## 6. Mật khẩu và lưu trữ
 
 - Băm mật khẩu bằng PBKDF2-HMAC-SHA256 của OpenSSL, salt 16 byte, 10000 vòng, chạy ngay trong luồng chính. Một lần băm mất vài mili giây nên không cần thread riêng.
-- SQLite dùng prepared statement và bind tham số; `busy_timeout` 1000 ms. Lỗi DB trả `500 SERVER_ERROR STORAGE_ERROR`, không báo thành công giả.
-- Thao tác sửa nhiều bảng (START, SUBMIT, hết giờ phòng) nằm trong `BEGIN ... COMMIT`; lỗi thì `ROLLBACK`.
+- Dữ liệu nằm trong RAM; sau mỗi thay đổi `storage_save` ghi lại toàn bộ ba file text (ghi `.tmp` rồi `rename`). Định dạng file ở [đặc tả dữ liệu](04-DU_LIEU.md#3-định-dạng-file).
+- Ghi file lỗi thì log `STORAGE_ERROR` và tiếp tục phục vụ; lần lưu thành công sau ghi bù toàn bộ.
 
 ## 7. Client CLI
 
@@ -120,12 +121,11 @@ typedef struct {
 quiz_client <host> <port>
 ```
 
-- Client là "bộ chuyển dòng": người dùng gõ đúng lệnh giao thức (ví dụ `login alice 12345678`, `room_join 12`), client đổi từ đầu sang chữ hoa, thêm `\n` rồi gửi. Lệnh `help` in danh sách lệnh, không gửi lên server.
-- `poll` theo dõi cả stdin và socket: event `EXAM_STARTED` hay `RESULT` hiện ngay cả khi người dùng chưa gõ gì.
-- Dùng `line_buffer` và đếm đủ số dòng trong khối phản hồi trước khi hiện dấu nhắc hoặc gửi lệnh tiếp theo. Event không kết thúc lệnh đang chờ.
-- Trên terminal, in mã bài, thời gian còn lại lúc nhận đề, mã câu, bốn lựa chọn A–D, lựa chọn đã lưu và điểm bằng tiếng Việt. Dùng mã câu khi gõ `answer`. Khi chạy qua pipe, giữ nguyên các dòng giao thức để dùng với script.
-- Hết stdin (EOF, ví dụ khi chạy bằng pipe) thì gửi `QUIT`. Server đóng kết nối thì báo "Server closed connection" và thoát.
+- Client chỉ **chuyển tiếp**: byte người dùng gõ được gửi nguyên văn lên server, byte server gửi về được in nguyên văn ra màn hình. Client không phân tích lệnh, không định dạng kết quả.
+- Mọi xử lý nằm ở server: tên lệnh không phân biệt hoa thường (gõ `login alice 12345678` được), lệnh `HELP` trả danh sách lệnh.
+- `poll` theo dõi cả stdin và socket: event như `RESULT` hay `ROOM_UPDATED` hiện ngay cả khi người dùng chưa gõ gì.
+- Hết stdin (Ctrl+D hoặc hết pipe) thì gửi `\nQUIT\n` (dòng trống đầu kết thúc dòng cuối nếu thiếu `\n`) rồi chờ server đóng kết nối và thoát.
 
 ## 8. Dừng server
 
-SIGINT/SIGTERM đặt cờ `stopping`; vòng lặp thoát, đóng mọi client, đóng SQLite và file log. Bài đang thi được xử lý ở lần khởi động sau theo [spec dữ liệu](04-DU_LIEU.md).
+SIGINT/SIGTERM đặt cờ `stopping`; vòng lặp thoát, đóng mọi client và file log. Dữ liệu đã được ghi file sau mỗi thay đổi nên không cần lưu thêm. Bài đang thi được xử lý ở lần khởi động sau theo [spec dữ liệu](04-DU_LIEU.md).

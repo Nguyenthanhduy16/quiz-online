@@ -9,15 +9,17 @@
 | [Đề bài gốc](DE_BAI.md) | Chức năng và thang điểm được chép từ ảnh |
 | [Cơ sở và quyết định thiết kế](docs/00-CO_SO_VA_QUYET_DINH.md) | Đối chiếu lecture notes, công nghệ, giả định và phạm vi |
 | [Đặc tả yêu cầu](docs/01-YEU_CAU.md) | Chức năng, phân quyền, trạng thái và quy tắc nghiệp vụ |
-| [Đặc tả kiến trúc](docs/02-KIEN_TRUC.md) | Module, vòng lặp I/O, bộ đệm, timer và client CLI |
+| [Đặc tả kiến trúc](docs/02-KIEN_TRUC.md) | Module, vòng lặp I/O, bộ đệm, hết giờ và client CLI |
 | [Đặc tả giao thức](docs/03-GIAO_THUC.md) | Giao thức text theo dòng, response/event, lệnh, dữ liệu và lỗi |
-| [Đặc tả dữ liệu](docs/04-DU_LIEU.md) | Lược đồ lưu trữ, transaction, chấm điểm, log và khôi phục |
+| [Đặc tả dữ liệu](docs/04-DU_LIEU.md) | Định dạng file lưu trữ, file câu hỏi, log và khôi phục |
 | [Kế hoạch thực hiện](docs/05-KE_HOACH.md) | Các mốc, công việc, phụ thuộc và điều kiện hoàn thành |
 | [Kế hoạch kiểm thử và demo](docs/06-KIEM_THU_VA_DEMO.md) | Ma trận đủ 20 điểm, ca lỗi và kịch bản trình bày |
 
 ## Trạng thái hiện tại
 
-M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `LOGIN alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, lưu tài khoản trên SQLite với mật khẩu băm PBKDF2-HMAC-SHA256 có salt và ghi log dạng văn bản. M2 đã có ngân hàng câu hỏi và luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`). Server tự chấm khi hết giờ. CLI hiển thị đề, lựa chọn đã lưu và điểm bằng tiếng Việt trên terminal. Khi chạy qua pipe, client in nguyên dòng giao thức. Thi theo phòng bắt đầu ở M3.
+M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `login alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, giữ dữ liệu trong RAM và ghi ra file text (`users.txt`, `attempts.txt`, `rooms.txt`) sau mỗi thay đổi; mật khẩu băm PBKDF2-HMAC-SHA256 có salt. M2 có luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`), server tự chấm khi hết giờ. M3 hỗ trợ tạo, xem, tham gia và rời phòng chờ. Bắt đầu thi và phát đề thuộc M4.
+
+Client chỉ chuyển tiếp: gửi nguyên văn những gì người dùng gõ và in nguyên văn những gì server trả. Mọi xử lý lệnh nằm ở server, kể cả nhận lệnh chữ thường và lệnh `help`.
 
 Đề bài là căn cứ về phạm vi bắt buộc. Khi thay đổi một quyết định thiết kế, cập nhật đặc tả liên quan trước khi sửa mã.
 
@@ -26,22 +28,22 @@ M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phi�
 | File | Nội dung |
 | --- | --- |
 | `src/common/common.c` | `line_buffer` gom byte và tách dòng theo `\n`; `send_all`, `set_nonblocking`, đồng hồ |
-| `src/server/main.c` | Đọc tham số, mở log và DB, tạo socket lắng nghe |
+| `src/server/main.c` | Đọc tham số, nạp file câu hỏi và dữ liệu, tạo socket lắng nghe |
 | `src/server/server.c` | Vòng lặp `poll()`: accept, recv, send, đóng kết nối |
-| `src/server/commands.c` | Tách lệnh và các hàm `handle_<lệnh>` |
+| `src/server/commands.c` | Tách lệnh và mọi hàm `handle_<lệnh>`: tài khoản, bài làm, phòng chờ, hết giờ |
+| `src/server/storage.c` | Đọc/ghi `users.txt`, `attempts.txt`, `rooms.txt` |
 | `src/server/auth.c` | Kiểm tra username/password, băm mật khẩu |
-| `src/server/db.c` | Lược đồ SQLite, chọn câu hỏi không lặp, transaction và câu truy vấn |
-| `src/server/questions.c` | Đọc/kiểm tra file câu hỏi |
-| `src/server/attempts.c` | Quy tắc deadline và điểm (nhận `now`), bảng deadline của bài đang làm |
+| `src/server/questions.c` | Đọc file câu hỏi |
+| `src/server/attempts.c` | Quy tắc deadline và điểm (nhận `now`) |
 | `src/server/log.c` | Ghi log mỗi sự kiện một dòng |
-| `src/client/client.c` | CLI: `poll()` bàn phím và socket, gửi lệnh, in response/event |
+| `src/client/client.c` | CLI: `poll()` bàn phím và socket, chuyển tiếp byte hai chiều |
 
 ## Build và chạy
 
 Trên Ubuntu hoặc WSL Ubuntu:
 
 ```sh
-sudo apt install build-essential python3 libsqlite3-dev libssl-dev
+sudo apt install build-essential python3 libssl-dev
 make
 ./bin/quiz_server --host 127.0.0.1 --port 5500
 ```
@@ -52,53 +54,72 @@ Trên macOS dùng OpenSSL của Homebrew (`brew install openssl`):
 make CPPFLAGS=-I/opt/homebrew/opt/openssl/include LDFLAGS=-L/opt/homebrew/opt/openssl/lib
 ```
 
-Mở terminal khác từ thư mục repo và chạy CLI:
+Mở terminal khác từ thư mục repo và chạy CLI. Dòng không có tiền tố là lệnh bạn gõ, các dòng còn lại do server trả:
 
-```sh
-./bin/quiz_client 127.0.0.1 5500
-> register student_01 matkhau123
+```text
+$ ./bin/quiz_client 127.0.0.1 5500
+register student_01 matkhau123
 200 OK REGISTERED 1
-> login student_01 matkhau123
+login student_01 matkhau123
 200 OK LOGGED_IN 1 student_01
-> practice
-Bài 1 · Đang làm · 10 câu · Còn 05:00
-Trả lời bằng answer 1 <mã câu> <A|B|C|D|-> · Nộp bằng submit 1
-
-Câu 32  Cổng mặc định của HTTP là bao nhiêu?
-  A. 21
-  B. 25
-  C. 80
-  D. 443
-... (9 câu nữa)
-> answer 1 32 C
-Bài 1 · Câu 32 · Đã lưu C
-> submit 1
-Bài 1 · Đã nộp · Đúng 1/10 câu
-> attempt_list
-Số bài đã tìm thấy: 1
-Bài 1 · Đã nộp · Đúng 1/10 câu
-> logout
-200 OK LOGGED_OUT
-> quit
+practice
+200 OK ATTEMPT 1 ACTIVE 300 10
+Q 32 - Cổng mặc định của HTTP là bao nhiêu?|21|25|80|443
+... (9 dòng Q nữa)
+answer 1 32 C
+200 OK SAVED 1 32 C
+submit 1
+200 OK FINAL 1 SUBMITTED 1/10
+attempt_list
+200 OK ATTEMPTS 1
+ATTEMPT 1 PRACTICE - SUBMITTED 1/10
+quit
 200 OK BYE
 ```
 
-Cần nạp ngân hàng câu hỏi (mục dưới) trước khi `practice`. Đề được chọn ngẫu nhiên. Dùng mã câu hiển thị khi trả lời. Ví dụ `answer 1 32 -` bỏ lựa chọn ở câu 32 của bài 1. Gõ `attempt_get 1` để xem lại lựa chọn đã lưu và thời gian còn lại lúc lấy đề.
+Dòng `Q <mã câu> <đã chọn> <nội dung>|A|B|C|D` là một câu hỏi; dùng mã câu khi trả lời. `answer 1 32 -` bỏ lựa chọn ở câu 32 của bài 1. `attempt_get 1` xem lại lựa chọn đã lưu và số giây còn lại.
 
-Mỗi bài có 10 câu trong 300 giây. Nếu bạn chưa nộp khi hết giờ, server chấm các đáp án đã lưu và tự gửi kết quả, ví dụ `Bài 1 · Hết giờ · Đúng 2/10 câu`. Nếu đã ngắt kết nối, đăng nhập lại rồi dùng `attempt_list` và `result 1` với mã bài tương ứng.
+Mỗi bài có 10 câu trong 300 giây. Nếu chưa nộp khi hết giờ, server chấm các đáp án đã lưu và tự gửi `EVENT RESULT 1 EXPIRED 2/10`. Nếu đã ngắt kết nối, đăng nhập lại rồi dùng `attempt_list` và `result 1`.
 
 Gõ `help` để xem danh sách lệnh. Vì giao thức là văn bản, có thể thử trực tiếp bằng `nc 127.0.0.1 5500`.
 
-Server tạo `runtime/quiz.db` và `runtime/server.log` theo mặc định. Dùng `--db` và `--log` để chọn đường dẫn khác. Dữ liệu được giữ qua các lần chạy.
+Tham số của server:
 
-Nạp ngân hàng câu hỏi một lần trước khi chạy server (chế độ offline: kiểm tra cả file, ghi một transaction rồi thoát; không chạy lúc server đang dùng cùng DB):
+| Tham số | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `--data DIR` | `runtime` | Thư mục chứa `users.txt`, `attempts.txt`, `rooms.txt` (tự tạo) |
+| `--questions FILE` | `data/questions.sample.txt` | File câu hỏi, đọc lúc khởi động |
+| `--log FILE` | `<data>/server.log` | File log |
 
-```sh
-./bin/quiz_server --db ./runtime/quiz.db --import-questions ./data/questions.sample.txt
-Imported 60 questions from ./data/questions.sample.txt
+Dữ liệu được giữ qua các lần chạy. Xóa thư mục `runtime/` để bắt đầu lại từ đầu. Muốn đổi câu hỏi thì sửa file câu hỏi rồi khởi động lại server; file sai định dạng thì server báo `line <n>: <lý do>` và không chạy. Định dạng các file xem [đặc tả dữ liệu](docs/04-DU_LIEU.md).
+
+## Thử phòng chờ với hai client
+
+Mở hai client và đăng nhập bằng hai tài khoản khác nhau đang rảnh, ví dụ chủ phòng `teacher`.
+
+Trên client chủ phòng, tạo đề 10 câu với thời gian thi 300 giây:
+
+```text
+room_create 10 300
+200 OK ROOM 1
 ```
 
-File lỗi hoặc có ID đã nằm trong DB thì không câu nào được ghi; lỗi báo dạng `line <n>: <lý do>`. Định dạng file xem [đặc tả dữ liệu](docs/04-DU_LIEU.md#6-ngân-hàng-câu-hỏi).
+Trên client thí sinh:
+
+```text
+room_list
+200 OK ROOMS 1
+ROOM 1 teacher WAITING 10 300 0
+room_join 1
+200 OK JOINED 1 1
+EVENT ROOM_UPDATED 1 WAITING 1
+room_leave 1
+200 OK LEFT 1
+```
+
+Chủ phòng tự nhận `EVENT ROOM_UPDATED` khi thí sinh vào hoặc rời phòng. Gõ lại `room_join 1` khi đã ở trong phòng chỉ trả sĩ số hiện tại. Đóng kết nối vẫn giữ chỗ.
+
+Mỗi phòng có 1–50 câu, 30–7200 giây và tối đa 32 thí sinh. Mỗi tài khoản chỉ có một hoạt động đang diễn ra. Ở M3, phòng đã tạo vẫn ở trạng thái chờ cho đến khi có chức năng bắt đầu thi của M4.
 
 ## Kiểm thử
 
@@ -108,4 +129,4 @@ make test-integration
 make test-sanitize
 ```
 
-`make test` chạy unit test C cho tách dòng, mật khẩu, SQLite, ngân hàng câu hỏi và quy tắc deadline/điểm. `make test-integration` chạy server và CLI qua TCP localhost với DB và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.
+`make test` chạy unit test C cho tách dòng, mật khẩu, lưu/đọc file dữ liệu, file câu hỏi và quy tắc deadline/điểm. `make test-integration` chạy server và CLI qua TCP localhost với thư mục dữ liệu và log tạm. `make test-sanitize` chạy cả hai nhóm với AddressSanitizer và UndefinedBehaviorSanitizer.

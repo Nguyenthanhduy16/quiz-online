@@ -4,11 +4,20 @@
 
 Ma trận bên dưới mô tả kiểm thử cho M0–M6. Kết quả chạy được ghi theo từng mốc.
 
-- Unit test C cho `line_buffer`, kiểm tra tài khoản, SQLite, chấm điểm và deadline (truyền `now` giả vào hàm nghiệp vụ).
-- Integration test Python stdlib làm client TCP theo đúng spec; tự build/chạy server, chọn port trống và tạo DB/log tạm.
+- Unit test C cho `line_buffer`, kiểm tra tài khoản, đọc/ghi file dữ liệu, file câu hỏi, chấm điểm và deadline (truyền `now` giả vào hàm nghiệp vụ).
+- Integration test Python stdlib làm client TCP theo đúng spec; tự build/chạy server, chọn port trống và tạo thư mục dữ liệu, file câu hỏi và log tạm.
 - Smoke test bằng client CLI thật để kiểm tra giao diện nhận event; không chỉ chứng minh server qua client Python.
 - Test concurrency đồng bộ bằng barrier/event hoặc polling có timeout, tránh phụ thuộc `sleep` ngẫu nhiên. Deadline biên kiểm tra bằng thời gian giả trong unit test; integration dùng thời lượng hợp lệ ngắn nhất 30 giây.
-- Mọi trường hợp phải xác nhận response, state DB phù hợp và không ảnh hưởng session/client khác khi có lỗi.
+- Mọi trường hợp phải xác nhận response, dữ liệu trong file phù hợp và không ảnh hưởng session/client khác khi có lỗi.
+
+### Kết quả tối giản (bỏ SQLite)
+
+Bản này thay SQLite bằng mảng RAM + file text và chuyển mọi xử lý lệnh về server. Các mục kết quả M0–M3 bên dưới là lịch sử của bản dùng SQLite; các file `test_db.c` và `test_question_import.py` nhắc tới ở đó đã bị xóa.
+
+- Môi trường: macOS 27.2 (Apple Silicon), Apple clang qua lệnh `gcc`, OpenSSL 3 của Homebrew. Build sạch với `-std=c11 -Wall -Wextra -Wpedantic`, không còn link `-lsqlite3`.
+- `make test` đạt 5 bộ C. Bộ mới [lưu trữ](../tests/unit/test_storage.c) ghi rồi đọc lại users/attempts/rooms, kiểm tra bài ACTIVE thành ABORTED sau restart (DATA-02), thư mục rỗng ở lần chạy đầu và từ chối file sai ID hoặc sai số đáp án. [Bộ câu hỏi](../tests/unit/test_questions.c) bỏ các ca UTF-8/ký tự điều khiển vì parser không còn kiểm tra chúng.
+- `make test-integration` đạt 40 ca, chạy lặp 4 lần đều đạt. Thay đổi chính: lệnh chữ thường được chấp nhận (NET-03), CLI chuyển tiếp nguyên byte (`test_cli_forwards_bytes_unchanged`), `HELP` do server trả, DATA-04 mô phỏng lỗi ghi bằng cách bỏ quyền ghi thư mục dữ liệu, phòng RUNNING/FINISHED dựng bằng cách sửa `rooms.txt` khi server dừng.
+- Cả hai nhóm đạt với UBSan riêng. `make test-sanitize` (ASan) vẫn dừng ở bước khởi tạo với lỗi `asan_init_is_running` trên máy này, **chưa xác nhận**; cần chạy lại trên Ubuntu.
 
 ### Kết quả M0 và M1 (v2)
 
@@ -44,6 +53,12 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - [Kiểm thử truyền dòng](../tests/integration/test_transport.py) tách đề thành hai lần gửi. Client chờ câu cuối trước khi gửi lệnh tiếp theo và giữ nguyên dữ liệu qua pipe.
 - Trên macOS, 5 bộ unit test và 36 ca tích hợp đạt khi chạy thường và với UBSan. AddressSanitizer vẫn dừng ở bước khởi tạo với lỗi `asan_init_is_running`.
 
+### Kết quả M3
+
+- [9 ca phòng chờ](../tests/integration/test_rooms.py) kiểm tra ROOM-01..06, ACL-02/04 và log thành viên. Có hai client tranh chỗ cuối, JOIN lặp khi đầy, khởi động lại server, lỗi SQLite lúc JOIN và kiểm tra người nhận event. Hai ca CLI dùng terminal giả lập cho chủ phòng và thí sinh.
+- Các ca RUNNING và FINISHED dùng dữ liệu dựng sẵn trong SQLite tạm. M3 kiểm tra quyền START, phòng rỗng, trạng thái và số câu còn hoạt động. Việc phát đề và kiểm thử JOIN cùng lúc START thuộc M4.
+- Trên macOS, 5 bộ unit test và 45 ca tích hợp đạt khi chạy thường và với UBSan. AddressSanitizer dừng khi khởi tạo với lỗi `asan_init_is_running`.
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |
@@ -55,7 +70,7 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 | FR-05 | Kiểm soát quyền truy cập | 1 | ACL-01..04 | Bị từ chối theo actor/tài nguyên, không đổi DB |
 | FR-06 | Chế độ luyện tập | 1 | PRA-01..03 | Đủ preset, chấm đúng, hết giờ tự kết thúc |
 | FR-07 | Tạo phòng | 2 | ROOM-01..02 | Owner/config/giới hạn và seed hợp lệ |
-| FR-08 | Danh sách phòng | 1 | ROOM-03 | Có đúng trạng thái, phân trang, không lộ dữ liệu |
+| FR-08 | Danh sách phòng | 1 | ROOM-03 | Trạng thái và thông tin công khai của tối đa 50 phòng mới nhất |
 | FR-09 | Tham gia phòng | 2 | ROOM-04..06 | Chỉ WAITING, đúng capacity, không trùng/bận |
 | FR-10 | Bắt đầu thi | 1 | EXAM-01..03 | Host start, cùng đề/deadline, server đẩy đề |
 | FR-11 | Nộp bài | 3 | SUB-01..06 | Nộp sớm, tự chấm, retry, biên deadline |
@@ -97,10 +112,10 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 
 | ID | Cách kiểm tra | Kỳ vọng |
 | --- | --- | --- |
-| QB-01 | Import `data/questions.sample.txt` vào DB mới bằng `--import-questions` | Thoát mã 0, đủ số câu của file (ít nhất 50), nội dung UTF-8 giữ nguyên |
-| QB-02 | File có lỗi ở dòng giữa: thiếu/thừa trường, ID sai/trùng, đáp án `E`/`a`, trường rỗng, quá 1024/256 byte, UTF-8 sai, ký tự điều khiển | Thoát mã khác 0, báo `line <n>`, DB không có câu nào của file; biên 1024/256 byte được nhận |
-| QB-03 | Import lại file đã import, hoặc file có ID đã có trong DB | Từ chối cả file, câu cũ không bị ghi đè |
-| QB-04 | Chọn n câu đang hoạt động, bỏ qua câu đã tắt; thử n lớn hơn số câu đang hoạt động; snapshot rồi sửa ngân hàng | Đủ n câu không trùng; n quá lớn bị từ chối; snapshot giữ nội dung và đáp án lúc chọn (DATA-05) |
+| QB-01 | Server khởi động với `--questions data/questions.sample.txt` | Đọc đủ số câu của file (ít nhất 50), nội dung UTF-8 giữ nguyên |
+| QB-02 | File có lỗi ở dòng giữa: thiếu/thừa trường, ID sai/trùng, đáp án `E`/`a`, trường rỗng, quá 1024/256 byte | Server báo `line <n>: <lý do>` và không khởi động; biên 1024/256 byte được nhận |
+| QB-03 | File câu hỏi không tồn tại hoặc không có câu nào | Server báo lỗi và không khởi động |
+| QB-04 | Chọn n câu; thử n lớn hơn số câu trong ngân hàng | Đủ n câu không trùng; n quá lớn trả `QUESTION_BANK_INSUFFICIENT` |
 
 ### Luyện tập, phòng và thi
 
@@ -138,10 +153,10 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 | ID | Cách kiểm tra | Kỳ vọng |
 | --- | --- | --- |
 | DATA-01 | Restart khi có tài khoản, room WAITING, room FINISHED và practice SUBMITTED | Tất cả dữ liệu này còn đúng; session phải login lại |
-| DATA-02 | Kill khi room RUNNING có người đã nộp sớm và người ACTIVE; có practice ACTIVE | Sau recovery toàn bộ bài phòng bị gián đoạn và practice ACTIVE là ABORTED, correct_count null; lịch sử đã công bố giữ nguyên |
-| DATA-03 | Fault injection trước commit và sau commit/trước ACK của start/answer/submit | Trước commit không có state dở; sau commit state bền vững, retry không thay điểm |
-| DATA-04 | Giữ write lock DB hoặc giả lỗi đĩa tại commit | STORAGE_BUSY/ERROR, không ACK giả; timer vẫn từ chối input muộn; finalize được retry khi storage hồi phục |
-| DATA-05 | Sửa nội dung/correct_choice ngân hàng sau khi tạo snapshot | Bài đang thi và lịch sử chấm theo snapshot ban đầu |
+| DATA-02 | Kill khi room RUNNING có người đã nộp sớm và người ACTIVE; có practice ACTIVE | Sau khi khởi động lại, bài ACTIVE là ABORTED (correct `-1`); lịch sử đã công bố giữ nguyên |
+| DATA-03 | Server chết giữa lúc ghi file, hoặc sau khi ghi nhưng trước ACK | File cũ còn nguyên nhờ ghi `.tmp` rồi `rename`; dữ liệu đã ghi bền vững, SUBMIT lặp không thay điểm |
+| DATA-04 | Bỏ quyền ghi thư mục dữ liệu khi server đang chạy | Log `STORAGE_ERROR`, server vẫn phục vụ và chấm bài hết giờ; lần lưu sau khi có quyền ghi lại ghi bù toàn bộ |
+| DATA-05 | Xóa một câu khỏi file câu hỏi rồi khởi động lại | Bài cũ hiển thị `(deleted)` cho câu đó và tính câu đó sai; server không lỗi |
 | LOG-01 | Chạy đăng ký/login, create/join/start/submit/expire, permission denied, disconnect | Log có actor/tài nguyên/request/thời gian phù hợp, đủ luồng sự kiện |
 | LOG-02 | Username/lệnh không hợp lệ, mật khẩu; gây lỗi log trong lúc thi | Mỗi sự kiện đúng một dòng, không có password/hash/đáp án; lỗi log được báo, server tiếp tục thi |
 

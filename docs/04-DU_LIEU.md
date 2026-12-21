@@ -1,216 +1,137 @@
-# Đặc tả dữ liệu và tính bền vững v2
+# Đặc tả dữ liệu và tính bền vững v3
 
 ## 1. Nguyên tắc
 
-- SQLite là nguồn dữ liệu bền vững; session/kết nối/deadline monotonic nằm trong RAM. Không dùng fd làm khóa tài khoản hoặc bài thi.
-- Bật foreign keys trên connection; dùng prepared statement và bind tham số, không ghép SQL từ input.
-- DB chỉ do server truy cập; client không đọc trực tiếp DB hoặc file ngân hàng câu hỏi.
-- Commit trước khi ACK thành công/phát event. ACK đáp án chỉ có nghĩa bền vững sau khi transaction thành công.
-- Cấu hình SQLite: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout` 1000 ms.
-- Khi khởi động, `db.c` chạy `CREATE TABLE IF NOT EXISTS` cho mọi bảng trước khi nhận client. Không tự xóa DB khi mở lỗi.
+- Mọi dữ liệu nằm trong các mảng struct của `server_t` (RAM). Ba file text trong thư mục `--data` (mặc định `runtime/`) là bản lưu bền vững: `users.txt`, `attempts.txt`, `rooms.txt`. Không dùng thư viện cơ sở dữ liệu.
+- Server đọc cả ba file một lần lúc khởi động. Sau mỗi thay đổi (đăng ký, tạo bài, lưu đáp án, chốt bài, tạo/vào/rời phòng), `save_data()` ghi lại **toàn bộ** ba file.
+- Mỗi file được ghi ra `<tên>.tmp` rồi `rename()` đè lên file cũ. `rename` trong cùng thư mục là nguyên tử, nên nếu server chết giữa lúc ghi thì file cũ vẫn nguyên.
+- Server chạy một luồng nên không có hai lệnh cùng sửa dữ liệu; không cần khóa hay transaction.
+- Kết nối, phiên đăng nhập và deadline monotonic chỉ có trong RAM. Không dùng fd làm khóa tài khoản hoặc bài thi.
+- Chỉ server đọc các file này và file câu hỏi; client không truy cập trực tiếp. Thư mục dữ liệu tạo với quyền 0700, file 0600 (`umask(0077)`).
 
-## 2. Mô hình quan hệ
+## 2. ID
 
-```mermaid
-erDiagram
-    USERS ||--o{ ROOMS : owns
-    USERS ||--o{ ROOM_MEMBERS : joins
-    ROOMS ||--o{ ROOM_MEMBERS : contains
-    USERS ||--o{ ATTEMPTS : takes
-    ROOMS o|--o{ ATTEMPTS : creates
-    ATTEMPTS ||--|{ ATTEMPT_QUESTIONS : snapshots
-    ATTEMPT_QUESTIONS ||--o| ANSWERS : receives
+ID của user, bài làm và phòng bằng **vị trí trong mảng + 1**. Không bao giờ xóa bản ghi (bài và phòng cũ là lịch sử), nên tra cứu theo ID là truy cập mảng trực tiếp: `server->attempts[id - 1]`. Khi đọc file, dòng thứ *n* phải có ID *n*; sai thì server từ chối khởi động.
+
+Giới hạn mảng: `MAX_USERS` 1000, `MAX_ATTEMPTS` 5000, `MAX_ROOMS` 500. Đầy thì lệnh tạo mới trả `503 BUSY LIMIT_EXCEEDED`.
+
+## 3. Định dạng file
+
+Mỗi bản ghi một dòng, các trường cách nhau một dấu cách. Không trường nào chứa dấu cách (username chỉ gồm `[a-z0-9_]`, trạng thái là từ viết hoa).
+
+### users.txt
+
+```text
+<id> <username> <salt hex 32 ký tự> <hash hex 64 ký tự>
+1 alice ebb3869288b98dc9842d9c25090ad26c 78c2fcfa…
 ```
 
-Ngân hàng QUESTIONS là nguồn để tạo snapshot. Snapshot giữ `source_question_id` nhưng không phụ thuộc vào nội dung hiện tại của QUESTIONS; không xóa/sửa lịch sử khi sửa ngân hàng.
+Salt 16 byte và hash PBKDF2 32 byte ghi dạng hex. Số vòng lặp là hằng `PASSWORD_ITERATIONS` (10000), không lưu theo tài khoản.
 
-## 3. Từ điển dữ liệu
+### attempts.txt
 
-Tên cột dưới đây là baseline của schema trong `db.c`. `INTEGER` dùng signed 64-bit. Timestamp là UTC millisecond. Các cột không ghi nullable mặc định NOT NULL.
+```text
+<id> <user_id> <room_id> <status> <correct> <id câu 1,id câu 2,...> <đáp án>
+1 1 0 SUBMITTED 6 50,10,8,14,55,51,33,18,48,53 AAB-AAAACA
+2 1 0 ACTIVE -1 3,9,12,41,7,22,30,5,17,60 ----------
+```
 
-### users
-
-| Cột | Kiểu và ràng buộc |
+| Trường | Ý nghĩa |
 | --- | --- |
-| id | INTEGER PRIMARY KEY, dương |
-| username | TEXT UNIQUE, 3-32 ký tự `[a-z0-9_]`, bất biến |
-| password_algorithm | TEXT, v1 `pbkdf2_hmac_sha256` |
-| password_iterations | INTEGER > 0, tham số gắn với từng tài khoản |
-| password_salt | BLOB, 16 byte ngẫu nhiên |
-| password_hash | BLOB, 32 byte |
-| created_at_ms | INTEGER |
+| room_id | 0 với bài luyện tập, ngược lại là ID phòng |
+| status | `ACTIVE`, `SUBMITTED`, `EXPIRED` hoặc `ABORTED` |
+| correct | Số câu đúng; `-1` khi chưa chấm (ACTIVE, ABORTED) |
+| id câu | Thứ tự câu của bài, 1–50 ID cách nhau bởi dấu phẩy |
+| đáp án | Mỗi câu một ký tự `A`–`D`, `-` là chưa chọn. Độ dài bằng số câu |
 
-### questions
+Bài chỉ lưu ID câu hỏi, không chép nội dung. Khi hiển thị và chấm, server tra nội dung và đáp án đúng trong ngân hàng đã nạp. Nếu một ID không còn trong file câu hỏi ở lần chạy sau, dòng `Q` hiện `(deleted)` và câu đó tính sai.
 
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| id | INTEGER PRIMARY KEY, dương; seed ID ổn định |
-| text | TEXT UTF-8, không rỗng, tối đa 1024 byte |
-| option_a / option_b / option_c / option_d | TEXT UTF-8, mỗi lựa chọn không rỗng và tối đa 256 byte |
-| correct_choice | TEXT CHECK IN ('A','B','C','D'), chỉ ở server |
-| active | INTEGER CHECK IN (0,1) |
-| updated_at_ms | INTEGER |
+Deadline (`deadline_ms`) chỉ nằm trong RAM vì đồng hồ monotonic không còn ý nghĩa sau khi server khởi động lại.
 
-Validation thêm: nội dung và lựa chọn không chứa `|`, `\r`, `\n` vì dòng `Q` của giao thức dùng các ký tự này làm phân cách. Với giới hạn trên, một dòng `Q` luôn dưới 4096 byte; 50 câu dưới 110 KiB, vừa bộ đệm gửi 256 KiB.
+### rooms.txt
 
-### rooms
+```text
+<id> <owner_id> <state> <số câu> <số giây> <thành viên 1,thành viên 2,...|->
+1 1 WAITING 10 60 2,3
+2 4 FINISHED 5 30 -
+```
 
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| id | INTEGER PRIMARY KEY |
-| owner_id | INTEGER FK users.id |
-| state | TEXT CHECK IN ('WAITING','RUNNING','FINISHED') |
-| question_count | INTEGER, 1-50 |
-| duration_sec | INTEGER, 30-7200 |
-| capacity | INTEGER, v1 bằng 32 |
-| created_at_ms | INTEGER |
-| started_at_ms / ends_at_ms / finished_at_ms | INTEGER nullable khi chưa start/kết thúc |
-| finish_reason | TEXT nullable, DEADLINE hoặc SERVER_RESTART |
+`state` là `WAITING`, `RUNNING` hoặc `FINISHED`. Danh sách thành viên rỗng ghi `-`. Chủ phòng không nằm trong danh sách thành viên. Sức chứa cố định `ROOM_CAPACITY` 32.
 
-Index: `(state, id)`, `(owner_id, state)`. WAITING phải có các thời điểm start/end/finish và finish_reason null; RUNNING có start/end và chưa có finish; FINISHED có đủ thời điểm và lý do.
+## 4. Bất biến ở tầng xử lý lệnh
 
-### room_members
+1. Mỗi tài khoản tối đa một hoạt động chưa kết thúc: chủ phòng chưa FINISHED, thành viên phòng chưa FINISHED hoặc có bài ACTIVE (`user_busy` trong `commands.c`).
+2. JOIN và LEAVE chỉ áp dụng khi WAITING; số thí sinh không vượt 32; JOIN lặp không tăng số người.
+3. ROOM_START chỉ từ WAITING, ít nhất một thành viên, đủ câu hỏi (M4: mọi bài có cùng đề và hạn giờ).
+4. ANSWER/SUBMIT chỉ tác động bài của user hiện tại, trước deadline.
+5. Chỉ chuyển ACTIVE sang trạng thái cuối một lần (`finalize_attempt`), trừ bước khôi phục chuyển ACTIVE sang ABORTED.
+6. Không công bố điểm bài phòng khi phòng chưa FINISHED (`PENDING`).
+7. Không gửi đáp án đúng cho client.
 
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| room_id | INTEGER FK rooms.id |
-| user_id | INTEGER FK users.id |
-| joined_at_ms | INTEGER |
+## 5. Lưu và lỗi ghi file
 
-PRIMARY KEY `(room_id, user_id)`; index `user_id`. LEAVE chỉ xóa dòng khi WAITING. Sau start, giữ danh sách làm lịch sử; không xóa khi logout. Chủ phòng không có dòng membership trong phòng mình.
-
-### attempts
-
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| id | INTEGER PRIMARY KEY |
-| user_id | INTEGER FK users.id |
-| mode | TEXT CHECK IN ('PRACTICE','ROOM') |
-| room_id | INTEGER nullable FK rooms.id; null đúng khi mode PRACTICE |
-| status | TEXT CHECK IN ('ACTIVE','SUBMITTED','EXPIRED','ABORTED') |
-| question_count | INTEGER, 1-50 |
-| started_at_ms / ends_at_ms | INTEGER |
-| finalized_at_ms | INTEGER nullable khi ACTIVE |
-| correct_count | INTEGER nullable; SUBMITTED/EXPIRED trong 0..question_count; ACTIVE/ABORTED là null |
-| abort_reason | TEXT nullable; ABORTED dùng SERVER_RESTART |
-
-UNIQUE `(room_id, user_id)` đối với bài ROOM, bảo đảm một thí sinh chỉ có một bài trong phòng. Index `(user_id, id)` và `(room_id, status)`; partial unique index một PRACTICE ACTIVE cho mỗi user.
-
-### attempt_questions
-
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| attempt_id | INTEGER FK attempts.id |
-| question_id / ordinal / source_question_id | ID câu, thứ tự từ 1 và ID nguồn tại lúc chọn đề |
-| text / option_a / option_b / option_c / option_d / correct_choice | Snapshot đầy đủ của bài |
-
-PRIMARY KEY `(attempt_id, question_id)`; UNIQUE `(attempt_id, ordinal)`. Khi bắt đầu thi, server chọn một danh sách ID theo thứ tự chung rồi tạo bản sao cho từng bài trong cùng transaction. Bài luyện tập có đề riêng.
-
-### answers
-
-| Cột | Kiểu và ràng buộc |
-| --- | --- |
-| attempt_id / question_id | Composite FK đến attempt_questions |
-| choice | TEXT CHECK IN ('A','B','C','D') |
-| saved_at_ms | INTEGER |
-
-PRIMARY KEY `(attempt_id, question_id)`. Không có dòng nghĩa là chưa chọn; `ANSWER ... -` xóa dòng. Không lưu một cột điểm do client gửi.
-
-## 4. Bất biến ở tầng dịch vụ
-
-Các điều kiện sau phải kiểm tra bên trong transaction, không chỉ kiểm tra giao diện:
-
-1. Mỗi tài khoản tối đa một hoạt động chưa kết thúc: owned room WAITING/RUNNING, membership trong room WAITING/RUNNING hoặc practice ACTIVE.
-2. JOIN và LEAVE chỉ áp dụng khi WAITING; số thí sinh không vượt capacity; chủ phòng không là thí sinh trong phòng đó.
-3. ROOM_START chỉ từ WAITING, ít nhất một member; mọi attempt có cùng đề/start/end; không tạo hai lần.
-4. ANSWER/SUBMIT chỉ tác động bài của user hiện tại trước deadline.
-5. Chỉ chuyển ACTIVE sang terminal một lần, trừ bước recovery chuyển bài của phòng bị gián đoạn sang ABORTED theo quy tắc riêng.
-6. Không phát sinh kết quả công khai cho phòng RUNNING; dù DB đã có correct_count của người nộp sớm, serializer/API vẫn phải che đi.
-7. Mỗi bài có đúng question_count snapshot, ordinal liên tục và không lộ correct_choice ra client.
-
-SQLite CHECK/UNIQUE/FK giữ các ràng buộc cục bộ; điều kiện liên quan nhiều bảng do service kiểm tra và cập nhật nguyên tử.
-
-## 5. Transaction quan trọng
-
-| Thao tác | Trong một transaction | Sau commit |
+| Thao tác | Thay đổi trong RAM | Sau đó |
 | --- | --- | --- |
-| REGISTER | Recheck username, insert salt/hash/params | ACK, log thành công |
-| ROOM_CREATE/JOIN/LEAVE | Kiểm tra hoạt động, trạng thái và sức chứa, ghi thay đổi | ACK, event |
-| ROOM_START | Recheck quyền/WAITING/ngân hàng; chọn đề; tạo attempts và attempt_questions từ cùng danh sách ID cho mọi thành viên; cập nhật RUNNING và thời điểm chung | Thêm timer monotonic, ACK host, gửi đề từng thí sinh |
-| PRACTICE_START | Recheck rảnh, chọn và snapshot đề, insert ACTIVE với deadline | Thêm timer, trả đề |
-| ANSWER | Recheck ACTIVE/quyền/deadline, upsert hoặc delete answer | `200 OK SAVED`; không chấm/công bố |
-| SUBMIT | Recheck quyền/deadline/status; tính điểm từ answers đã lưu và snapshot; chuyển SUBMITTED | Dòng FINAL, chỉ kèm điểm khi được công bố |
-| Hết giờ luyện tập | Chấm answers đã lưu; chuyển EXPIRED | Receipt và result event |
-| Hết giờ phòng | Chấm các bài ACTIVE sang EXPIRED, giữ SUBMITTED, đặt FINISHED/DEADLINE | Event công bố cho toàn bộ phòng |
-| Recovery startup | Các thay đổi ở mục 8 | Nạp lại state chờ/lịch sử, bắt đầu listen |
+| REGISTER | Thêm user với salt/hash mới | `save_data`, ACK |
+| PRACTICE | Thêm bài ACTIVE, chọn 10 câu, đặt deadline | `save_data`, gửi đề |
+| ANSWER | Sửa một ký tự trong `answers` | `save_data`, `200 OK SAVED` |
+| SUBMIT / hết giờ | Chấm từ `answers`, đặt `correct` và status | `save_data`, FINAL hoặc EVENT RESULT |
+| ROOM_CREATE/JOIN/LEAVE | Thêm phòng, sửa danh sách thành viên | `save_data`, ACK, EVENT ROOM_UPDATED |
 
-Đọc trạng thái phòng và bài từ SQLite. Chỉ cập nhật hạn giờ trong RAM sau commit. Nếu chấm bài hết giờ thất bại, giữ hạn giờ để thử lại ở vòng kiểm tra sau. Vẫn từ chối đáp án muộn và chỉ công bố điểm đã lưu thành công.
-
-Nếu server commit xong nhưng mất kết nối trước ACK, dữ liệu vẫn có hiệu lực. Client truy vấn trạng thái rồi retry command theo ngữ nghĩa từng op. Chỉ SUBMIT có bảo đảm trả lại cùng kết quả khi gửi lặp.
+Nếu ghi file lỗi (đĩa đầy, mất quyền ghi), server ghi log `WARN STORAGE_ERROR` và **vẫn phục vụ** với dữ liệu trong RAM. Vì mỗi lần lưu viết lại toàn bộ file, lần lưu thành công kế tiếp sẽ ghi bù mọi thay đổi trước đó. Nếu server dừng trước lần lưu thành công đó, các thay đổi kể từ lần lưu cuối bị mất.
 
 ## 6. Ngân hàng câu hỏi
 
-File seed chỉ ở server, dạng văn bản UTF-8, mỗi câu một dòng gồm 7 trường cách nhau bởi `|`:
+Server đọc file câu hỏi lúc khởi động (`--questions`, mặc định `data/questions.sample.txt`). File văn bản UTF-8, mỗi câu một dòng gồm 7 trường cách nhau bởi `|`:
 
 ```text
 # id|nội dung|A|B|C|D|đáp án đúng
 1|TCP là giao thức hướng dòng hay hướng thông điệp?|Hướng dòng byte|Hướng thông điệp|Chỉ truyền được văn bản|Không cần kết nối|A
 ```
 
-Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. Tên file mẫu: `data/questions.sample.txt`.
-
-- Đây chỉ là minh họa định dạng; fixture chính thức cần ít nhất 50 câu để demo cấu hình phòng tối đa và 10 câu cho luyện tập mặc định.
-- Import validate toàn bộ file trước transaction; ID trùng, thiếu trường, sai đáp án, sai UTF-8/kích thước thì từ chối cả batch, báo vị trí lỗi.
-- Seed lần đầu bằng thao tác explicit; không upsert đè câu hỏi lịch sử mỗi startup. Sửa ngân hàng không sửa snapshot.
-- Chọn ngẫu nhiên các ID khác nhau ở phía server. Không nhận seed hoặc correct_choice từ client.
-
-Quy tắc kiểm tra chi tiết (cài trong `src/server/questions.c`):
-
-| Trường | Quy tắc |
+| Trường | Quy tắc (`src/server/questions.c`) |
 | --- | --- |
-| Cả dòng | Đúng 7 trường. Từ chối byte NUL ở bất kỳ vị trí nào trên dòng. Bỏ `\r` cuối dòng (file CRLF) và BOM UTF-8 ở đầu file. Dòng chỉ có dấu cách/tab cũng coi là dòng trống |
-| id | Chỉ gồm chữ số, từ 1 đến 2147483647, không trùng trong file và không trùng câu đã có trong DB |
-| nội dung, A-D | Bỏ dấu cách/tab ở hai đầu; sau đó không rỗng, tối đa 1024 byte (nội dung) hoặc 256 byte (lựa chọn), UTF-8 hợp lệ và không chứa ký tự điều khiển (0x00-0x1F, 0x7F) |
-| đáp án đúng | Đúng một chữ in hoa `A`, `B`, `C` hoặc `D` |
+| Cả dòng | Đúng 7 trường. Dòng trống, chỉ có dấu cách/tab hoặc bắt đầu bằng `#` được bỏ qua. Bỏ `\r\n` cuối dòng |
+| id | Chỉ gồm chữ số, từ 1 đến 2147483647, không trùng trong file |
+| nội dung, A–D | Bỏ dấu cách/tab ở hai đầu; không rỗng, tối đa 1024 byte (nội dung) hoặc 256 byte (lựa chọn). Nội dung được chép nguyên văn, không kiểm tra UTF-8 |
+| đáp án đúng | Đúng một chữ `A`, `B`, `C` hoặc `D` |
 
-Một file có tối đa 5000 câu. File không có câu nào bị từ chối. Lỗi được báo dạng `line <n>: <lý do>`; lỗi trùng ID với DB báo ID bị trùng. Import chạy trong một transaction `BEGIN IMMEDIATE`: lỗi ở bất kỳ câu nào thì không câu nào được ghi.
+File có lỗi hoặc không có câu nào thì server báo `Load questions <file>: line <n>: <lý do>` và không khởi động. Muốn đổi ngân hàng câu hỏi thì sửa file rồi khởi động lại server.
 
-Chọn đề: server chạy `SELECT id FROM questions WHERE active = 1 ORDER BY random() LIMIT ?`. Mỗi ID là khóa chính nên xuất hiện tối đa một lần. Nếu nhận ít hơn số câu yêu cầu, server từ chối tạo bài. Snapshot sao chép nội dung từ `questions` vào `attempt_questions` với `question_id = source_question_id = id nguồn` và `ordinal` từ 1; bước này chạy trong transaction của lệnh tạo bài.
+Chọn đề: `pick_questions` lấy ngẫu nhiên bằng `rand()` và bỏ ID đã chọn, nên các câu không trùng. Người gọi kiểm tra trước ngân hàng có đủ câu; thiếu thì trả `409 CONFLICT QUESTION_BANK_INSUFFICIENT`.
 
 ## 7. Mật khẩu, session và log
 
 ### Mật khẩu
 
-- Dùng OpenSSL libcrypto: PBKDF2-HMAC-SHA256, salt 16 byte lấy từ `RAND_bytes`, kết quả 32 byte.
-- 10000 vòng, chạy ngay trong luồng chính (vài mili giây mỗi lần). Lưu số vòng theo tài khoản để có thể tăng sau này.
+- Dùng OpenSSL libcrypto: PBKDF2-HMAC-SHA256, salt 16 byte lấy từ `RAND_bytes`, kết quả 32 byte, 10000 vòng.
 - So sánh hash bằng `CRYPTO_memcmp`. Lỗi RNG/hash thì không tạo tài khoản.
 - Không ghi mật khẩu/hash/salt vào log, không gửi lại chúng trong response.
 
-Phiên đăng nhập là trường `user_id` trong `client_t` của kết nối. LOGIN kiểm tra không có client nào khác đang giữ cùng `user_id` rồi mới gán; LOGOUT đặt lại 0; đóng kết nối giải phóng phiên.
+Phiên đăng nhập là trường `user_id` trong `client_t` của kết nối. LOGIN kiểm tra không có kết nối nào khác (chưa đóng) đang giữ cùng `user_id` rồi mới gán; LOGOUT đặt lại 0; đóng kết nối giải phóng phiên.
 
 ### Log
 
-File văn bản UTF-8, mặc định `runtime/server.log`, cấu hình bằng `--log`. Mỗi sự kiện một dòng:
+File văn bản UTF-8, mặc định `<data>/server.log`, cấu hình bằng `--log`. Mỗi sự kiện một dòng:
 
 ```text
 <time_ms> <LEVEL> <EVENT> key=value ...
-1794618000000 INFO LOGIN conn=18 peer=127.0.0.1:50122 user=4 result=OK
-1794618000500 WARN LOGIN conn=19 peer=127.0.0.1:50130 result=INVALID_CREDENTIALS
+1794618000000 INFO LOGIN conn=18 user=4 username=alice result=OK
+1794618000500 WARN LOGIN conn=19 result=INVALID_CREDENTIALS
 ```
 
 - `LEVEL` là INFO khi thành công, WARN khi lỗi.
-- Giá trị chỉ là số, mã lý do hoặc username đã qua kiểm tra `[a-z0-9_]`, nên không có dấu cách hay xuống dòng lạ chèn vào log. Không ghi nguyên dòng lệnh người dùng gửi.
-- Sự kiện cần log: SERVER_STARTED/STOPPED, CONNECT/DISCONNECT, REGISTER/LOGIN/LOGOUT (thành công và thất bại), PERMISSION_DENIED, ROOM_CREATED/JOINED/LEFT/STARTED/FINISHED, PRACTICE_STARTED, ATTEMPT_SUBMITTED/EXPIRED/ABORTED, BAD_LINE, SLOW_CLIENT, STORAGE_ERROR.
-- Không mở được log lúc khởi động thì dừng. Ghi log lỗi trong lúc chạy thì báo stderr và tiếp tục phục vụ; DB mới là nguồn kết quả.
+- Giá trị chỉ là số, mã lý do hoặc username đã qua kiểm tra `[a-z0-9_]`. Không ghi nguyên dòng lệnh người dùng gửi.
+- Sự kiện: SERVER_STARTED/STOPPED, CONNECT/DISCONNECT, REGISTER/LOGIN/LOGOUT, PERMISSION_DENIED, ROOM_CREATED/JOINED/LEFT, PRACTICE_STARTED, ATTEMPT_SUBMITTED/EXPIRED/ABORTED, BAD_LINE, SLOW_CLIENT, STORAGE_ERROR.
+- Không mở được log lúc khởi động thì dừng. Ghi log lỗi trong lúc chạy thì báo stderr và tiếp tục phục vụ.
 
 ## 8. Khởi động lại và mất kết nối
 
-Recovery chạy trước khi nhận client, trong một transaction:
+`storage_load` chạy trước khi nhận client:
 
-1. Với mọi room RUNNING của lần chạy trước: chuyển toàn bộ attempt của room đó, kể cả SUBMITTED chưa công bố, sang ABORTED; xóa giá trị correct_count, ghi abort_reason SERVER_RESTART và finalized_at_ms thời điểm recovery.
-2. Đặt các room trên FINISHED, finish_reason SERVER_RESTART, finished_at_ms thời điểm recovery. Giữ start/end cũ để lịch sử thể hiện lịch thi ban đầu.
-3. Chuyển practice ACTIVE sang ABORTED. Practice SUBMITTED/EXPIRED và room FINISHED từ trước không đổi.
-4. Giữ phòng WAITING và membership. Session cũ không khôi phục; mọi người phải login lại.
-5. Commit, ghi log ABORTED/RECOVERY rồi mới bắt đầu listen. Nếu recovery lỗi, dừng startup thay vì phục vụ với trạng thái nửa cập nhật.
+1. Đọc `users.txt`, `attempts.txt`, `rooms.txt`. File chưa có (lần chạy đầu) coi như rỗng. File sai định dạng thì dừng khởi động.
+2. Mọi bài ACTIVE của lần chạy trước chuyển sang ABORTED vì deadline đã mất; ghi lại file và log `ATTEMPT_ABORTED count=<n> reason=SERVER_RESTART`.
+3. Giữ phòng WAITING và danh sách thành viên. Session cũ không khôi phục; mọi người phải đăng nhập lại.
+4. (M4) Phòng RUNNING của lần chạy trước sẽ chuyển FINISHED, bài trong phòng chuyển ABORTED.
 
-Mất kết nối khi tiến trình server vẫn chạy không thực hiện recovery: timer/answers/attempt còn nguyên. Không lưu event để replay, client lấy state hiện tại qua API. Kết quả đã commit tồn tại dù thông báo tới người thi thất bại.
+Mất kết nối khi server vẫn chạy không làm mất gì: bài vẫn tính giờ và được chấm khi hết hạn. Không lưu event để gửi lại; client lấy trạng thái hiện tại bằng ATTEMPT_LIST/ATTEMPT_GET/RESULT.

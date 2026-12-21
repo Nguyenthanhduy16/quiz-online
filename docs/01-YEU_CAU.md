@@ -30,7 +30,7 @@ Người dùng có thể xem metadata công khai của mọi phòng trong danh s
 | --- | --- | --- |
 | FR-01 | Xử lý truyền dòng | Nhận đúng dòng bị chia nhỏ/gộp; không thực thi dòng chưa có `\n`; gửi đủ dù `send()` trả thiếu |
 | FR-02 | I/O server phục vụ nhiều client | Client chậm hoặc im lặng không chặn nhận kết nối, event và deadline của client khác |
-| FR-03 | Đăng ký và quản lý tài khoản | Username duy nhất, kiểm tra đầu vào, lưu bền vững; DB không có mật khẩu rõ |
+| FR-03 | Đăng ký và quản lý tài khoản | Username duy nhất, kiểm tra đầu vào, lưu bền vững; file dữ liệu không có mật khẩu rõ |
 | FR-04 | Đăng nhập và quản lý phiên | Đúng mật khẩu mới đăng nhập; một phiên online/tài khoản; logout/đóng kết nối giải phóng phiên |
 | FR-05 | Kiểm soát quyền truy cập | Kiểm tra phiên và quan hệ với phòng/bài trên mọi command; lỗi không làm đổi dữ liệu |
 | FR-06 | Luyện tập | Server cấp preset đề/thời gian; nhận đáp án; nộp sớm/hết giờ cho số câu đúng |
@@ -53,8 +53,8 @@ Người dùng có thể xem metadata công khai của mọi phòng trong danh s
 
 ### FR-06: Luyện tập
 
-1. Người dùng rảnh yêu cầu bắt đầu; server chọn ngẫu nhiên 10 câu không trùng, snapshot đáp án đúng ở server.
-2. Server trả `attempt_id`, câu hỏi công khai, thời gian và deadline; bắt đầu tính giờ tại server khi transaction tạo bài thành công.
+1. Người dùng rảnh yêu cầu bắt đầu; server chọn ngẫu nhiên 10 câu không trùng; đáp án đúng chỉ ở server.
+2. Server trả `attempt_id`, câu hỏi công khai, thời gian và deadline; bắt đầu tính giờ tại server ngay khi tạo bài.
 3. Mỗi lần chọn đáp án, client gửi lưu; chỉ đáp án đã được server xác nhận mới bảo đảm được tính khi mất kết nối.
 4. Nộp sớm hay hết giờ đều chấm bằng các đáp án đã được server lưu.
 5. Server trả số đúng/tổng câu ngay sau khi kết thúc; có thể xem lại qua danh sách bài của mình.
@@ -67,13 +67,13 @@ Người dùng có thể xem metadata công khai của mọi phòng trong danh s
 - Thành viên có thể rời phòng khi WAITING; không rời hoặc đổi sang phòng khác khi RUNNING. Đóng chương trình không xóa membership.
 - Chủ phòng start được khi có ít nhất một thí sinh đã tham gia, kể cả thí sinh đang offline. Chủ phòng không cần thi, không được gửi đáp án thay.
 - Start chốt một bộ câu hỏi, thứ tự và thứ tự lựa chọn giống nhau cho cả phòng. Không lấy đề/đáp án đúng từ client.
-- Start tạo bài ACTIVE cho toàn bộ danh sách đã chốt trong một transaction; chỉ sau commit mới phát event đề thi.
+- Start tạo bài ACTIVE cho toàn bộ danh sách đã chốt và ghi file xong rồi mới phát event đề thi.
 - Thành viên offline có thể login lại và lấy bài hiện có. Đây là khôi phục membership đã có, không cho người ngoài JOIN vào phòng RUNNING.
 - Mọi bài trong phòng dùng cùng thời điểm bắt đầu và kết thúc, không cộng bù thời gian truyền mạng hoặc reconnect.
 
 ### FR-11/12: Đáp án, nộp bài và kết quả
 
-- Đáp án là A/B/C/D; gửi `-` để bỏ chọn. Chỉ chấp nhận question thuộc snapshot bài.
+- Đáp án là A/B/C/D; gửi `-` để bỏ chọn. Chỉ chấp nhận question thuộc bài.
 - `ANSWER` lưu từng câu ngay khi người dùng chọn; `SUBMIT` chốt bài bằng các đáp án đã lưu. Câu chưa có đáp án lưu được coi là chưa chọn.
 - Mốc nhận là lúc server bắt đầu xử lý command hoàn chỉnh và hợp lệ. Chỉ cập nhật khi `now_monotonic < deadline`; bằng deadline là hết giờ. Không dùng thời gian client tự khai.
 - Server kiểm tra deadline trước mỗi command. Payload đến một phần trước deadline nhưng hoàn chỉnh sau deadline vẫn là nộp muộn.
