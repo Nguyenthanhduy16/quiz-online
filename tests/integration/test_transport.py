@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = Path(os.environ.get("QUIZ_BIN_DIR", ROOT / "bin"))
+SAMPLE = ROOT / "data" / "questions.sample.txt"
 
 
 class LineClient:
@@ -58,25 +59,30 @@ class ServerTestCase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.log = self.root / "server.log"
-        self.database = self.root / "quiz.db"
+        self.data = self.root / "data"
+        self.questions = SAMPLE
         self.server = None
         self.addCleanup(self.stop_server)
+        self.prepare()
         self.start_server()
+
+    def prepare(self):
+        """Lớp con ghi file câu hỏi hoặc dữ liệu trước khi server chạy."""
 
     def start_server(self):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             self.port = reservation.getsockname()[1]
         self.server = subprocess.Popen(
-            [self.SERVER, "--port", str(self.port), "--db", self.database,
-             "--log", self.log],
+            [self.SERVER, "--port", str(self.port), "--data", self.data,
+             "--questions", self.questions, "--log", self.log],
             cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         ready, _, _ = select.select([self.server.stdout], [], [], 5)
         self.assertTrue(ready, "Timed out waiting for server startup")
         self.assertEqual(self.server.stdout.readline().strip(),
                          f"Listening on 127.0.0.1:{self.port}")
-        self.assertEqual(self.database.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.data.stat().st_mode & 0o777, 0o700)
 
     def stop_server(self):
         server, self.server = self.server, None
@@ -142,7 +148,7 @@ class TransportTests(ServerTestCase):
         other = self.connect()
         client.send("\n   \n")   # dòng rỗng bị bỏ qua
         self.assertEqual(client.command("FOO"), "400 BAD_REQUEST UNKNOWN_COMMAND")
-        self.assertEqual(client.command("ping"), "400 BAD_REQUEST UNKNOWN_COMMAND")
+        self.assertEqual(client.command("ping"), "200 OK PONG")   # không phân biệt hoa thường
         self.assertEqual(client.command("PING extra"), "400 BAD_REQUEST INVALID_ARGUMENT")
         self.assertEqual(client.command("PING"), "200 OK PONG")
 
@@ -181,10 +187,10 @@ class TransportTests(ServerTestCase):
             pass
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            if any("reason=SLOW_CLIENT" in line for line in self.log_lines()):
+            if any("SLOW_CLIENT" in line for line in self.log_lines()):
                 break
             time.sleep(0.05)
-        self.assertTrue(any("reason=SLOW_CLIENT" in line for line in self.log_lines()))
+        self.assertTrue(any("SLOW_CLIENT" in line for line in self.log_lines()))
         self.assertEqual(other.command("PING"), "200 OK PONG")
 
     def test_disconnect_mid_line_runs_nothing(self):

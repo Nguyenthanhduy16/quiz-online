@@ -1,4 +1,4 @@
-// Unit test cho questions.c: kiểm tra dòng seed và đọc file (QB-01, QB-02).
+// Unit test cho questions.c: đọc từng dòng và cả file câu hỏi (QB-01, QB-02).
 #include "quiz/questions.h"
 
 #include <stdio.h>
@@ -66,8 +66,9 @@ static void test_valid_lines(void)
     CHECK(strcmp(q.options[1], "b") == 0);
     CHECK(q.correct == 'D');
 
-    // Ký tự 4 byte (U+1F600) là UTF-8 hợp lệ.
-    CHECK(parses("3|emoji \xF0\x9F\x98\x80|a|b|c|d|B") == 1);
+    // Nội dung được chép nguyên văn, kể cả tab ở giữa.
+    CHECK(parse("3|a\tb|a|b|c|d|B", &q, &error) == 1);
+    CHECK(strcmp(q.text, "a\tb") == 0);
 }
 
 static void test_blank_and_comment_lines(void)
@@ -96,16 +97,6 @@ static void test_invalid_lines(void)
         "1|q|a|b|c|d|a",
         "1|q|a|b|c|d|AB",
         "1|q|a|b|c|d|",
-        "1|q\tx|a|b|c|d|A",       // ký tự điều khiển ở giữa
-        "1|q\x7F|a|b|c|d|A",
-        "1|q\rx|a|b|c|d|A",
-        "1|\xC3|a|b|c|d|A",       // thiếu byte tiếp nối
-        "1|\xC0\xAF|a|b|c|d|A",   // mã hóa dài thừa
-        "1|\xE0\x80\xAF|a|b|c|d|A",
-        "1|\xED\xA0\x80|a|b|c|d|A",   // surrogate U+D800
-        "1|\xF4\x90\x80\x80|a|b|c|d|A",   // lớn hơn U+10FFFF
-        "1|\xFF|a|b|c|d|A",
-        "1|q|\x80|b|c|d|A",
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         question_record q;
@@ -149,7 +140,7 @@ static void test_load_file(void)
     int count = 0;
     char error[256];
 
-    const char *path = write_temp("\xEF\xBB\xBF# comment\n"
+    const char *path = write_temp("# comment\n"
                                   "\n"
                                   "5|q5|a|b|c|d|A\r\n"
                                   "7|q7|a|b|c|d|B");   // dòng cuối không có '\n'

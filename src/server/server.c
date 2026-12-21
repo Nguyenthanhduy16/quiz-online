@@ -1,7 +1,6 @@
 // Vòng lặp chính của server: một luồng, dùng poll() theo dõi listener và mọi client.
 #include "quiz/server.h"
 #include "quiz/commands.h"
-#include "quiz/db.h"
 #include "quiz/log.h"
 
 #include <arpa/inet.h>
@@ -16,10 +15,9 @@
 
 #define POLL_TIMEOUT_MS 1000    // thức dậy ít nhất mỗi giây để kiểm tra hết giờ
 
-void server_init(server_t *server, sqlite3 *db)
+void server_init(server_t *server)
 {
     memset(server, 0, sizeof(*server));
-    server->db = db;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         server->clients[i].fd = -1;
     }
@@ -27,6 +25,9 @@ void server_init(server_t *server, sqlite3 *db)
 
 void reply(client_t *client, const char *format, ...)
 {
+    if (client->closing) {
+        return;   // kết nối sắp đóng: không nhận thêm dữ liệu gửi
+    }
     char line[SERVER_LINE_MAX];
     va_list args;
     va_start(args, format);
@@ -41,7 +42,10 @@ void reply(client_t *client, const char *format, ...)
     line[len++] = '\n';
 
     if (client->out_len + (size_t)len > OUT_MAX) {
-        client->overflow = 1;   // client không chịu đọc; vòng lặp sẽ đóng nó
+        // Client không chịu đọc: bỏ phần chưa gửi và đóng kết nối, không chờ nó.
+        log_write("WARN", "SLOW_CLIENT", "conn=%d", client->id);
+        client->out_len = 0;
+        client->closing = 1;
         return;
     }
     memcpy(client->out + client->out_len, line, (size_t)len);
@@ -52,7 +56,8 @@ client_t *find_user_client(server_t *server, int user_id)
 {
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *client = &server->clients[i];
-        if (client->fd >= 0 && client->user_id == user_id) {
+        // Kết nối đang đóng (đã QUIT hoặc client ngắt) không còn giữ phiên.
+        if (client->fd >= 0 && !client->closing && client->user_id == user_id) {
             return client;
         }
     }
@@ -163,33 +168,6 @@ static int write_client(client_t *client)
     return 1;
 }
 
-static void check_deadlines(server_t *server, int64_t now)
-{
-    // Duyệt ngược vì timer_remove đưa phần tử cuối vào chỗ vừa xóa.
-    for (int i = server->timers.count - 1; i >= 0; i--) {
-        attempt_timer timer = server->timers.items[i];
-        if (!deadline_passed(timer.deadline_ms, now)) {
-            continue;
-        }
-
-        int correct = 0;
-        if (db_finalize_attempt(server->db, timer.attempt_id, "EXPIRED", &correct) != DB_OK) {
-            log_write("WARN", "STORAGE_ERROR", "user=%d attempt=%d stage=EXPIRE",
-                      timer.user_id, timer.attempt_id);
-            continue;   // giữ timer để thử lại ở vòng sau
-        }
-        timer_remove(&server->timers, timer.attempt_id);
-        log_write("INFO", "ATTEMPT_EXPIRED", "user=%d attempt=%d correct=%d total=%d",
-                  timer.user_id, timer.attempt_id, correct, PRACTICE_QUESTION_COUNT);
-
-        client_t *client = find_user_client(server, timer.user_id);
-        if (client != NULL && !client->closing) {
-            reply(client, "EVENT RESULT %d EXPIRED %d/%d",
-                  timer.attempt_id, correct, PRACTICE_QUESTION_COUNT);
-        }
-    }
-}
-
 int server_run(server_t *server, int listener, volatile sig_atomic_t *stopping)
 {
     struct pollfd fds[MAX_CLIENTS + 1];
@@ -251,12 +229,10 @@ int server_run(server_t *server, int listener, volatile sig_atomic_t *stopping)
         // 4. Chấm cả khi poll hết thời gian chờ và không có client gửi lệnh.
         check_deadlines(server, now_ms());
 
-        // 5. Đóng client đọc quá chậm hoặc đã gửi xong trước khi đóng.
+        // 5. Đóng client đã gửi xong phần cuối.
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client_t *client = &server->clients[i];
-            if (client->fd >= 0 && client->overflow) {
-                close_client(client, "SLOW_CLIENT");
-            } else if (client->fd >= 0 && client->closing && client->out_len == 0) {
+            if (client->fd >= 0 && client->closing && client->out_len == 0) {
                 close_client(client, "CLOSED");
             }
         }

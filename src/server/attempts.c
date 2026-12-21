@@ -28,33 +28,3 @@ void format_score(char *out, size_t size, const char *status, int correct, int t
         snprintf(out, size, "%d/%d", correct, total);
     }
 }
-
-int timer_add(timer_list *timers, int attempt_id, int user_id, int64_t deadline_ms)
-{
-    if (timers->count == MAX_ACTIVE_ATTEMPTS) {
-        return -1;
-    }
-    attempt_timer *timer = &timers->items[timers->count++];
-    timer->attempt_id = attempt_id;
-    timer->user_id = user_id;
-    timer->deadline_ms = deadline_ms;
-    return 0;
-}
-
-attempt_timer *timer_find(timer_list *timers, int attempt_id)
-{
-    for (int i = 0; i < timers->count; i++) {
-        if (timers->items[i].attempt_id == attempt_id) {
-            return &timers->items[i];
-        }
-    }
-    return NULL;
-}
-
-void timer_remove(timer_list *timers, int attempt_id)
-{
-    attempt_timer *timer = timer_find(timers, attempt_id);
-    if (timer != NULL) {
-        *timer = timers->items[--timers->count];   // thứ tự không quan trọng: đưa phần tử cuối vào chỗ trống
-    }
-}

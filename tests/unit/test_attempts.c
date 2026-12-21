@@ -1,4 +1,4 @@
-// Unit test cho attempts.c: biên deadline, giây còn lại, điểm hiển thị, bảng deadline (SUB-04, PRA-01).
+// Unit test cho attempts.c: biên deadline, giây còn lại, điểm hiển thị (SUB-04, PRA-01).
 #include "quiz/attempts.h"
 
 #include <stdio.h>
@@ -51,42 +51,11 @@ static void test_format_score(void)
     CHECK(strcmp(out, "PENDING") == 0);
 }
 
-static timer_list timers;   // static: mảng 2048 phần tử
-
-static void test_timer_list(void)
-{
-    CHECK(timers.count == 0);
-    CHECK(timer_find(&timers, 1) == NULL);
-    CHECK(timer_add(&timers, 1, 10, 100) == 0);
-    CHECK(timer_add(&timers, 2, 20, 200) == 0);
-    CHECK(timer_add(&timers, 3, 30, 300) == 0);
-
-    attempt_timer *timer = timer_find(&timers, 2);
-    CHECK(timer != NULL && timer->user_id == 20 && timer->deadline_ms == 200);
-
-    timer_remove(&timers, 1);
-    CHECK(timers.count == 2);
-    CHECK(timer_find(&timers, 1) == NULL);
-    CHECK(timer_find(&timers, 3) != NULL && timer_find(&timers, 3)->deadline_ms == 300);
-    timer_remove(&timers, 99);   // không có: không đổi gì
-    CHECK(timers.count == 2);
-
-    timers.count = 0;
-    for (int i = 0; i < MAX_ACTIVE_ATTEMPTS; i++) {
-        CHECK(timer_add(&timers, i + 1, 1, 0) == 0);
-    }
-    CHECK(timer_add(&timers, MAX_ACTIVE_ATTEMPTS + 1, 1, 0) == -1);
-    timer_remove(&timers, MAX_ACTIVE_ATTEMPTS);   // phần tử cuối
-    CHECK(timers.count == MAX_ACTIVE_ATTEMPTS - 1);
-    CHECK(timer_find(&timers, MAX_ACTIVE_ATTEMPTS) == NULL);
-}
-
 int main(void)
 {
     test_deadline_boundary();
     test_remaining_sec();
     test_format_score();
-    test_timer_list();
     if (failures == 0) {
         printf("test_attempts: all checks passed\n");
     }

@@ -1,13 +1,11 @@
 """Integration test tài khoản, phiên và quyền (AUTH-01..07, ACL-01, ACL-04, LOG-01..02)."""
-from contextlib import closing
-import sqlite3
 import subprocess
 import threading
 
 import test_transport as transport
 
 
-# Lệnh bài làm đã cài từ M2; lệnh phòng chờ M3/M4.
+# Lệnh cần phiên đăng nhập.
 ATTEMPT_COMMANDS = [
     "PRACTICE", "ANSWER 1 1 A", "SUBMIT 1", "ATTEMPT_LIST", "ATTEMPT_GET 1", "RESULT 1",
 ]
@@ -29,15 +27,14 @@ class AuthTests(transport.ServerTestCase):
         client.close()
         self.stop_server()
 
-        with closing(sqlite3.connect(self.database)) as db:
-            rows = db.execute("SELECT username, password_iterations, password_salt, password_hash"
-                              " FROM users ORDER BY id").fetchall()
-        self.assertEqual([row[0] for row in rows], ["alice", "bob"])
-        for _, iterations, salt, password_hash in rows:
-            self.assertEqual(iterations, 10000)
-            self.assertEqual((len(salt), len(password_hash)), (16, 32))
+        users = self.data / "users.txt"
+        self.assertEqual(users.stat().st_mode & 0o777, 0o600)
+        rows = [line.split() for line in users.read_text().splitlines()]
+        self.assertEqual([row[:2] for row in rows], [["1", "alice"], ["2", "bob"]])
+        for _, _, salt, password_hash in rows:
+            self.assertEqual((len(salt), len(password_hash)), (32, 64))   # hex của 16 và 32 byte
         self.assertNotEqual(rows[0][3], rows[1][3])   # cùng mật khẩu, khác salt
-        for path in self.root.iterdir():
+        for path in [self.log, *self.data.iterdir()]:
             self.assertNotIn(b"secret_pass1", path.read_bytes(), path)
 
         self.start_server()

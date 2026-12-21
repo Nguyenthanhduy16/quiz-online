@@ -1,6 +1,6 @@
 # Ngân hàng câu hỏi mẫu cho Quiz Online (lập trình mạng, IT4062).
 # Định dạng: id|nội dung|A|B|C|D|đáp án đúng  (xem docs/04-DU_LIEU.md mục 6)
-# Nạp vào DB: ./bin/quiz_server --db ./runtime/quiz.db --import-questions ./data/questions.sample.txt
+# Server đọc file này lúc khởi động: ./bin/quiz_server --questions ./data/questions.sample.txt
 
 # Socket API
 1|TCP là giao thức hướng dòng hay hướng thông điệp?|Hướng dòng byte|Hướng thông điệp|Chỉ truyền được văn bản|Không cần kết nối|A

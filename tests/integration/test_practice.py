@@ -1,12 +1,8 @@
-"""Integration test luyện tập qua TCP (PRA-01..03, SUB-01..03, ACL-03, DATA-02, LOG-01)."""
-from contextlib import closing
-from pathlib import Path
+"""Integration test luyện tập qua TCP (PRA-01..03, SUB-01..03, ACL-03, DATA-02/04, LOG-01)."""
 import os
 import pty
 import select
-import sqlite3
 import subprocess
-import tempfile
 import time
 
 import test_transport as transport
@@ -22,22 +18,9 @@ def bank_text(count, correct="A"):
 class PracticeTestCase(transport.ServerTestCase):
     BANK_SIZE = 12
 
-    def setUp(self):
-        # Như ServerTestCase.setUp, nhưng nạp ngân hàng câu hỏi trước khi server chạy.
-        directory = tempfile.TemporaryDirectory(prefix="quiz-practice-")
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        self.log = self.root / "server.log"
-        self.database = self.root / "quiz.db"
-        self.server = None
-        self.addCleanup(self.stop_server)
-        if self.BANK_SIZE > 0:
-            bank = self.root / "bank.txt"
-            bank.write_text(bank_text(self.BANK_SIZE), encoding="utf-8")
-            subprocess.run([transport.BIN / "quiz_server", "--db", self.database,
-                            "--import-questions", bank],
-                           cwd=self.root, capture_output=True, check=True, timeout=10)
-        self.start_server()
+    def prepare(self):
+        self.questions = self.root / "bank.txt"
+        self.questions.write_text(bank_text(self.BANK_SIZE), encoding="utf-8")
 
     def user(self, name):
         client = self.connect()
@@ -218,7 +201,11 @@ class PracticeTests(PracticeTestCase):
         client.close()   # ngắt ngay sau SUBMIT, không đọc response
 
         client = self.connect()
-        self.assertEqual(client.command("LOGIN carol 12345678"), "200 OK LOGGED_IN 1 carol")
+        for _ in range(50):   # chờ server thấy kết nối cũ đã đóng
+            reply = client.command("LOGIN carol 12345678")
+            if reply != "409 CONFLICT SESSION_EXISTS":
+                break
+        self.assertEqual(reply, "200 OK LOGGED_IN 1 carol")
         self.assertEqual(client.command(f"SUBMIT {attempt}"),
                          f"200 OK FINAL {attempt} SUBMITTED 1/10")
         self.assertEqual(client.command(f"SUBMIT {attempt}"),
@@ -280,7 +267,7 @@ class PracticeTests(PracticeTestCase):
         third, _, _, _ = self.start_practice(client)
         self.assertEqual(third, active + 1)
         self.stop_server()
-        self.assertIn("ATTEMPT_ABORTED mode=PRACTICE count=1 reason=SERVER_RESTART",
+        self.assertIn("ATTEMPT_ABORTED count=1 reason=SERVER_RESTART",
                       "\n".join(self.log_lines()))
 
 
@@ -314,24 +301,23 @@ class PracticeExpiryTests(PracticeTestCase):
                          f"200 OK RESULT {offline} EXPIRED 0/10")
         self.assertEqual(sum("ATTEMPT_EXPIRED" in line for line in self.log_lines()), 2)
 
-    def test_expiry_retries_after_storage_error(self):
-        # DATA-04: chặn lần chốt bài, kiểm tra timer còn hiệu lực sau rollback.
+    def test_storage_error_keeps_server_running(self):
+        # DATA-04: không ghi được file thì log STORAGE_ERROR, dữ liệu vẫn trong RAM
+        # và được ghi ở lần lưu kế tiếp. Bài hết giờ vẫn được chấm và báo.
         client = self.user("carol")
-        with closing(sqlite3.connect(self.database)) as db:
-            db.execute("CREATE TRIGGER fail_expiry BEFORE UPDATE OF status ON attempts "
-                       "BEGIN SELECT RAISE(ABORT, 'test storage error'); END")
-            attempt, _, _, questions = self.start_practice(client)
-            limit = time.monotonic() + 5
-            while not any("stage=EXPIRE" in line for line in self.log_lines()):
-                if time.monotonic() >= limit:
-                    self.fail("Server chưa thử chốt bài hết giờ")
-                time.sleep(0.05)
+        attempt, _, _, questions = self.start_practice(client)
+        os.chmod(self.data, 0o500)
+        try:
             self.assertEqual(client.command(f"ANSWER {attempt} {questions[0]} A"),
-                             "409 CONFLICT DEADLINE_EXCEEDED")
-            db.execute("DROP TRIGGER fail_expiry")
-        self.assertEqual(client.read_line(), f"EVENT RESULT {attempt} EXPIRED 0/10")
-        self.assertEqual(client.command(f"RESULT {attempt}"),
-                         f"200 OK RESULT {attempt} EXPIRED 0/10")
+                             f"200 OK SAVED {attempt} {questions[0]} A")
+            self.assertEqual(client.read_line(), f"EVENT RESULT {attempt} EXPIRED 1/10")
+            self.assertTrue(any("STORAGE_ERROR" in line for line in self.log_lines()))
+        finally:
+            os.chmod(self.data, 0o700)
+        self.assertEqual(client.command("PING"), "200 OK PONG")
+        self.assertIn("200 OK ATTEMPT", client.command("PRACTICE"))   # lần lưu này thành công
+        rows = (self.data / "attempts.txt").read_text().splitlines()
+        self.assertTrue(rows[0].startswith(f"{attempt} 1 0 EXPIRED 1 "), rows)
 
 
 class SmallBankTests(PracticeTestCase):
@@ -341,11 +327,3 @@ class SmallBankTests(PracticeTestCase):
         client = self.user("erin")
         self.assertEqual(client.command("PRACTICE"), "409 CONFLICT QUESTION_BANK_INSUFFICIENT")
         self.assertEqual(client.command("ATTEMPT_LIST"), "200 OK ATTEMPTS 0")
-
-
-class EmptyBankTests(PracticeTestCase):
-    BANK_SIZE = 0
-
-    def test_empty_bank_is_rejected(self):
-        client = self.user("frank")
-        self.assertEqual(client.command("PRACTICE"), "409 CONFLICT QUESTION_BANK_INSUFFICIENT")

@@ -1,59 +1,149 @@
 // Xử lý từng lệnh của giao thức text: tách token rồi gọi handle_<lệnh> tương ứng.
+// Dữ liệu nằm trong mảng của server_t; sau mỗi thay đổi gọi save_data() để ghi file.
 #include "quiz/commands.h"
 #include "quiz/attempts.h"
 #include "quiz/auth.h"
-#include "quiz/db.h"
 #include "quiz/log.h"
+#include "quiz/storage.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MAX_TOKENS 8
-#define ATTEMPT_LIST_MAX 50
 
-// Tách line thành các token cách nhau bởi dấu cách/tab.
-// Trả về tổng số token (có thể lớn hơn max; khi đó chỉ max token đầu được lưu).
-static int split_tokens(char *line, char *tokens[], int max)
+static const char *HELP_LINES[] = {
+    "REGISTER <username> <password>    LOGIN <username> <password>",
+    "LOGOUT    PING    QUIT    HELP",
+    "PRACTICE    ANSWER <attempt> <question> <A|B|C|D|->    SUBMIT <attempt>",
+    "ATTEMPT_LIST    ATTEMPT_GET <attempt>    RESULT <attempt>",
+};
+
+// Mọi lệnh: số từ (tính cả tên lệnh) và có cần đăng nhập không.
+// handle_command kiểm tra hai điều này trước, nên các handler không phải kiểm tra lại.
+typedef struct {
+    const char *name;
+    int argc;
+    int need_login;
+} command_info;
+
+static const command_info COMMANDS[] = {
+    {"PING", 1, 0},         {"QUIT", 1, 0},        {"HELP", 1, 0},
+    {"REGISTER", 3, 0},     {"LOGIN", 3, 0},       {"LOGOUT", 1, 1},
+    {"PRACTICE", 1, 1},     {"ANSWER", 4, 1},      {"SUBMIT", 2, 1},
+    {"ATTEMPT_LIST", 1, 1}, {"ATTEMPT_GET", 2, 1}, {"RESULT", 2, 1},
+    {"ROOM_CREATE", 3, 1},  {"ROOM_LIST", 1, 1},   {"ROOM_JOIN", 2, 1},
+    {"ROOM_LEAVE", 2, 1},   {"ROOM_START", 2, 1},
+    {"ROOM_RESULTS", 2, 1},   // M4: chưa có handler, người đã đăng nhập nhận UNKNOWN_COMMAND
+};
+
+#define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
+
+// ---------------------------------------------------------------------------
+// Hàm tiện ích
+// ---------------------------------------------------------------------------
+
+static const command_info *find_command(const char *name)
 {
-    int count = 0;
-    char *save = NULL;
-    for (char *token = strtok_r(line, " \t", &save); token != NULL;
-         token = strtok_r(NULL, " \t", &save)) {
-        if (count < max) {
-            tokens[count] = token;
+    for (int i = 0; i < COUNT(COMMANDS); i++) {
+        if (strcmp(name, COMMANDS[i].name) == 0) {
+            return &COMMANDS[i];
         }
-        count++;
     }
-    return count;
+    return NULL;
 }
 
-static void handle_ping(client_t *client, int argc)
+// Đổi chuỗi thành số nguyên dương: chỉ chữ số, không có số 0 ở đầu, tối đa INT_MAX.
+// Trả về 0 nếu không hợp lệ (ID trong giao thức luôn >= 1).
+static int parse_id(const char *text)
 {
-    if (argc != 1) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
+    if (!isdigit((unsigned char)text[0]) || text[0] == '0' || strlen(text) > 10) {
+        return 0;
     }
-    reply(client, "200 OK PONG");
+    char *end;
+    long long value = strtoll(text, &end, 10);
+    if (*end != '\0' || value > INT_MAX) {
+        return 0;
+    }
+    return (int)value;
 }
 
-static void handle_quit(client_t *client, int argc)
+static void bad_request(client_t *client)
 {
-    if (argc != 1) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
+    reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
+}
+
+// Trả lỗi cho client và ghi log WARN, ví dụ "LOGIN conn=1 user=0 result=INVALID_CREDENTIALS".
+static void fail(client_t *client, const char *event, const char *error)
+{
+    reply(client, "%s", error);
+    log_write("WARN", event, "conn=%d user=%d result=%s", client->id, client->user_id,
+              strrchr(error, ' ') + 1);
+}
+
+// Ghi dữ liệu ra file. Nếu lỗi thì dữ liệu vẫn còn trong RAM và được ghi lại
+// ở lần lưu sau (mỗi lần lưu viết lại toàn bộ file).
+static void save_data(server_t *server)
+{
+    if (storage_save(server) != 0) {
+        log_write("WARN", "STORAGE_ERROR", "dir=%s", server->data_dir);
     }
+}
+
+// Trả về user_id (>= 1) hoặc 0 nếu không có.
+static int find_user(server_t *server, const char *username)
+{
+    for (int i = 0; i < server->user_count; i++) {
+        if (strcmp(server->users[i].username, username) == 0) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+static const question_record *find_question(server_t *server, int question_id)
+{
+    for (int i = 0; i < server->question_count; i++) {
+        if (server->questions[i].id == question_id) {
+            return &server->questions[i];
+        }
+    }
+    return NULL;
+}
+
+static int user_busy(server_t *server, int user_id)
+{
+    for (int i = 0; i < server->attempt_count; i++) {
+        const attempt_t *a = &server->attempts[i];
+        if (a->user_id == user_id && strcmp(a->status, "ACTIVE") == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Kết nối và tài khoản: HELP, QUIT, REGISTER, LOGIN, LOGOUT
+// ---------------------------------------------------------------------------
+
+static void handle_help(client_t *client)
+{
+    reply(client, "200 OK HELP %d", COUNT(HELP_LINES));
+    for (int i = 0; i < COUNT(HELP_LINES); i++) {
+        reply(client, "%s", HELP_LINES[i]);
+    }
+}
+
+static void handle_quit(client_t *client)
+{
     reply(client, "200 OK BYE");
     client->closing = 1;   // server.c đóng kết nối sau khi gửi xong
 }
 
-static void handle_register(server_t *server, client_t *client, int argc, char **argv)
+static void handle_register(server_t *server, client_t *client, char **argv)
 {
-    if (argc != 3) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
-    }
     if (client->user_id != 0) {
         reply(client, "409 CONFLICT ALREADY_LOGGED_IN");
         return;
@@ -61,440 +151,390 @@ static void handle_register(server_t *server, client_t *client, int argc, char *
     const char *username = argv[1];
     const char *password = argv[2];
     if (!valid_username(username) || !valid_password(password)) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        log_write("WARN", "REGISTER", "conn=%d result=INVALID_ARGUMENT", client->id);
+        fail(client, "REGISTER", "400 BAD_REQUEST INVALID_ARGUMENT");
+        return;
+    }
+    if (find_user(server, username) != 0) {
+        fail(client, "REGISTER", "409 CONFLICT USERNAME_TAKEN");
+        return;
+    }
+    if (server->user_count == MAX_USERS) {
+        fail(client, "REGISTER", "503 BUSY LIMIT_EXCEEDED");
         return;
     }
 
-    unsigned char salt[SALT_LEN];
-    unsigned char hash[HASH_LEN];
-    if (make_salt(salt) != 0 || hash_password(password, salt, PASSWORD_ITERATIONS, hash) != 0) {
-        reply(client, "500 SERVER_ERROR INTERNAL_ERROR");
-        log_write("WARN", "REGISTER", "conn=%d result=INTERNAL_ERROR", client->id);
+    user_t *user = &server->users[server->user_count];
+    if (make_salt(user->salt) != 0 ||
+        hash_password(password, user->salt, PASSWORD_ITERATIONS, user->hash) != 0) {
+        fail(client, "REGISTER", "500 SERVER_ERROR INTERNAL_ERROR");
         return;
     }
-
-    int user_id = 0;
-    int result = db_create_user(server->db, username, salt, hash, PASSWORD_ITERATIONS, &user_id);
-    if (result == DB_DUPLICATE) {
-        reply(client, "409 CONFLICT USERNAME_TAKEN");
-        log_write("WARN", "REGISTER", "conn=%d username=%s result=USERNAME_TAKEN",
-                  client->id, username);
-    } else if (result != DB_OK) {
-        reply(client, "500 SERVER_ERROR STORAGE_ERROR");
-        log_write("WARN", "REGISTER", "conn=%d result=STORAGE_ERROR", client->id);
-    } else {
-        reply(client, "200 OK REGISTERED %d", user_id);
-        log_write("INFO", "REGISTER", "conn=%d user=%d username=%s result=OK",
-                  client->id, user_id, username);
-    }
+    strcpy(user->username, username);
+    int user_id = ++server->user_count;
+    save_data(server);
+    reply(client, "200 OK REGISTERED %d", user_id);
+    log_write("INFO", "REGISTER", "conn=%d user=%d username=%s result=OK",
+              client->id, user_id, username);
 }
 
-static void handle_login(server_t *server, client_t *client, int argc, char **argv)
+static void handle_login(server_t *server, client_t *client, char **argv)
 {
-    if (argc != 3) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
-    }
     if (client->user_id != 0) {
         reply(client, "409 CONFLICT ALREADY_LOGGED_IN");
         return;
     }
-
     // Sai username hay sai mật khẩu đều trả cùng một lỗi.
-    user_record user;
-    int found = valid_username(argv[1]) ? db_find_user(server->db, argv[1], &user) : DB_NOT_FOUND;
-    if (found == DB_ERROR) {
-        reply(client, "500 SERVER_ERROR STORAGE_ERROR");
-        log_write("WARN", "LOGIN", "conn=%d result=STORAGE_ERROR", client->id);
+    int user_id = find_user(server, argv[1]);
+    if (user_id == 0 || !verify_password(argv[2], server->users[user_id - 1].salt,
+                                         PASSWORD_ITERATIONS, server->users[user_id - 1].hash)) {
+        fail(client, "LOGIN", "401 UNAUTHORIZED INVALID_CREDENTIALS");
         return;
     }
-    if (found == DB_NOT_FOUND ||
-        !verify_password(argv[2], user.salt, user.iterations, user.hash)) {
-        reply(client, "401 UNAUTHORIZED INVALID_CREDENTIALS");
-        log_write("WARN", "LOGIN", "conn=%d result=INVALID_CREDENTIALS", client->id);
-        return;
-    }
-
+    const user_t *user = &server->users[user_id - 1];
     // Mỗi tài khoản chỉ có một phiên: từ chối nếu đang đăng nhập ở kết nối khác.
-    if (find_user_client(server, user.id) != NULL) {
-        reply(client, "409 CONFLICT SESSION_EXISTS");
-        log_write("WARN", "LOGIN", "conn=%d user=%d result=SESSION_EXISTS", client->id, user.id);
+    if (find_user_client(server, user_id) != NULL) {
+        fail(client, "LOGIN", "409 CONFLICT SESSION_EXISTS");
         return;
     }
-    client->user_id = user.id;
-    strcpy(client->username, user.username);
-    reply(client, "200 OK LOGGED_IN %d %s", user.id, user.username);
+    client->user_id = user_id;
+    reply(client, "200 OK LOGGED_IN %d %s", user_id, user->username);
     log_write("INFO", "LOGIN", "conn=%d user=%d username=%s result=OK",
-              client->id, user.id, user.username);
+              client->id, user_id, user->username);
 }
 
-static void handle_logout(client_t *client, int argc)
+static void handle_logout(client_t *client)
 {
-    if (argc != 1) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
-    }
-    if (client->user_id == 0) {
-        reply(client, "401 UNAUTHORIZED AUTH_REQUIRED");
-        return;
-    }
     log_write("INFO", "LOGOUT", "conn=%d user=%d result=OK", client->id, client->user_id);
     client->user_id = 0;
-    client->username[0] = '\0';
     reply(client, "200 OK LOGGED_OUT");
 }
 
 // ---------------------------------------------------------------------------
-// Bài làm: PRACTICE, ANSWER, SUBMIT, ATTEMPT_LIST, ATTEMPT_GET, RESULT (M2)
+// Bài làm: PRACTICE, ANSWER, SUBMIT, ATTEMPT_LIST, ATTEMPT_GET, RESULT
 // ---------------------------------------------------------------------------
 
-// Số nguyên dương theo quy tắc giao thức: chỉ chữ số, không có số 0 ở đầu, tối đa INT_MAX.
-static int parse_positive(const char *text, int *value)
+// Chọn count câu khác nhau, ngẫu nhiên. Người gọi bảo đảm count <= số câu trong ngân hàng.
+static void pick_questions(server_t *server, int *ids, int count)
 {
-    size_t len = strlen(text);
-    if (len == 0 || len > 10 || text[0] == '0' || strspn(text, "0123456789") != len) {
-        return -1;
+    int i = 0;
+    while (i < count) {
+        int id = server->questions[rand() % server->question_count].id;
+        int k = 0;
+        while (k < i && ids[k] != id) {
+            k++;
+        }
+        if (k == i) {   // chưa chọn câu này
+            ids[i++] = id;
+        }
     }
-    long long number = strtoll(text, NULL, 10);
-    if (number > INT_MAX) {
-        return -1;
-    }
-    *value = (int)number;
-    return 0;
 }
 
-static void storage_error(client_t *client, const char *command)
+// Lấy bài theo ID và kiểm tra bài thuộc người đang đăng nhập.
+// Trả về NULL (đã trả lỗi cho client) nếu ID sai, không có bài hoặc bài của người khác.
+static attempt_t *find_own_attempt(server_t *server, client_t *client, const char *command,
+                                   int attempt_id)
 {
-    reply(client, "500 SERVER_ERROR STORAGE_ERROR");
-    log_write("WARN", "STORAGE_ERROR", "conn=%d user=%d command=%s",
-              client->id, client->user_id, command);
-}
-
-// Đọc bài và kiểm tra bài thuộc người đang đăng nhập.
-// Trả về 1 nếu dùng được; nếu không thì đã trả lỗi và trả về 0.
-static int load_own_attempt(server_t *server, client_t *client, const char *command,
-                            int attempt_id, attempt_record *attempt)
-{
-    int result = db_get_attempt(server->db, attempt_id, attempt);
-    if (result == DB_NOT_FOUND) {
+    if (attempt_id == 0) {
+        bad_request(client);
+        return NULL;
+    }
+    if (attempt_id > server->attempt_count) {
         reply(client, "404 NOT_FOUND ATTEMPT_NOT_FOUND");
-        return 0;
+        return NULL;
     }
-    if (result != DB_OK) {
-        storage_error(client, command);
-        return 0;
-    }
+    attempt_t *attempt = &server->attempts[attempt_id - 1];
     if (attempt->user_id != client->user_id) {
         reply(client, "403 FORBIDDEN NOT_OWNER");
         log_write("WARN", "PERMISSION_DENIED", "conn=%d user=%d command=%s attempt=%d reason=NOT_OWNER",
                   client->id, client->user_id, command, attempt_id);
-        return 0;
+        return NULL;
     }
-    return 1;
+    return attempt;
 }
 
-// Bài luyện tập công bố điểm ngay khi chốt; bài phòng chờ phòng kết thúc (M4).
-static int is_published(const attempt_record *attempt)
+// Điểm dạng "7/10", "PENDING" hoặc "-". Bài luyện tập công bố ngay khi chốt;
+// bài phòng chờ phòng kết thúc (M4).
+static void score_text(const attempt_t *attempt, char *out, size_t size)
 {
-    return strcmp(attempt->mode, "PRACTICE") == 0;
-}
-
-static void score_text(const attempt_record *attempt, char *out, size_t size)
-{
-    format_score(out, size, attempt->status, attempt->correct_count, attempt->question_count,
-                 is_published(attempt));
+    format_score(out, size, attempt->status, attempt->correct, attempt->question_count,
+                 attempt->room_id == 0);
 }
 
 // Khối bài làm: "200 OK ATTEMPT <id> <status> <remaining_sec> <N>" + N dòng Q.
-// Không có đáp án đúng.
-static void send_attempt_block(server_t *server, client_t *client, const attempt_record *attempt,
-                               int64_t now)
+// Không gửi đáp án đúng.
+static void send_attempt_block(server_t *server, client_t *client, int attempt_id, int64_t now)
 {
-    attempt_question *questions = NULL;
-    int count = 0;
-    if (db_attempt_questions(server->db, attempt->id, &questions, &count) != DB_OK) {
-        storage_error(client, "ATTEMPT");
-        return;
-    }
+    const attempt_t *attempt = &server->attempts[attempt_id - 1];
     int remaining = 0;
-    attempt_timer *timer = timer_find(&server->timers, attempt->id);
-    if (strcmp(attempt->status, "ACTIVE") == 0 && timer != NULL) {
-        remaining = remaining_sec(timer->deadline_ms, now);
+    if (strcmp(attempt->status, "ACTIVE") == 0) {
+        remaining = remaining_sec(attempt->deadline_ms, now);
     }
-    reply(client, "200 OK ATTEMPT %d %s %d %d", attempt->id, attempt->status, remaining, count);
-    for (int i = 0; i < count; i++) {
-        attempt_question *q = &questions[i];
-        reply(client, "Q %d %c %s|%s|%s|%s|%s", q->question_id, q->saved, q->text,
-              q->options[0], q->options[1], q->options[2], q->options[3]);
+    reply(client, "200 OK ATTEMPT %d %s %d %d", attempt_id, attempt->status, remaining,
+          attempt->question_count);
+    for (int i = 0; i < attempt->question_count; i++) {
+        const question_record *q = find_question(server, attempt->question_ids[i]);
+        if (q == NULL) {
+            // Câu đã bị xóa khỏi file câu hỏi sau khi tạo bài.
+            reply(client, "Q %d %c (deleted)|-|-|-|-", attempt->question_ids[i], attempt->answers[i]);
+        } else {
+            reply(client, "Q %d %c %s|%s|%s|%s|%s", q->id, attempt->answers[i], q->text,
+                  q->options[0], q->options[1], q->options[2], q->options[3]);
+        }
     }
-    free(questions);
 }
 
-static void handle_practice(server_t *server, client_t *client, int argc)
+// Chấm bằng các đáp án đã lưu rồi chuyển bài sang status (SUBMITTED hoặc EXPIRED).
+static void finalize_attempt(server_t *server, attempt_t *attempt, const char *status)
 {
-    if (argc != 1) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
+    attempt->correct = 0;
+    for (int i = 0; i < attempt->question_count; i++) {
+        const question_record *q = find_question(server, attempt->question_ids[i]);
+        if (q != NULL && attempt->answers[i] == q->correct) {
+            attempt->correct++;
+        }
+    }
+    strcpy(attempt->status, status);
+    save_data(server);
+}
+
+void check_deadlines(server_t *server, int64_t now)
+{
+    for (int i = 0; i < server->attempt_count; i++) {
+        attempt_t *attempt = &server->attempts[i];
+        if (strcmp(attempt->status, "ACTIVE") != 0 || !deadline_passed(attempt->deadline_ms, now)) {
+            continue;
+        }
+        finalize_attempt(server, attempt, "EXPIRED");
+        log_write("INFO", "ATTEMPT_EXPIRED", "user=%d attempt=%d correct=%d total=%d",
+                  attempt->user_id, i + 1, attempt->correct, attempt->question_count);
+
+        client_t *client = find_user_client(server, attempt->user_id);
+        if (client != NULL) {
+            char score[32];
+            score_text(attempt, score, sizeof(score));
+            reply(client, "EVENT RESULT %d EXPIRED %s", i + 1, score);
+        }
+    }
+}
+
+static void handle_practice(server_t *server, client_t *client)
+{
+    if (server->question_count < PRACTICE_QUESTION_COUNT) {
+        fail(client, "PRACTICE_STARTED", "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
+        return;
+    }
+    if (user_busy(server, client->user_id)) {
+        fail(client, "PRACTICE_STARTED", "409 CONFLICT ACTIVITY_CONFLICT");
+        return;
+    }
+    if (server->attempt_count == MAX_ATTEMPTS) {
+        fail(client, "PRACTICE_STARTED", "503 BUSY LIMIT_EXCEEDED");
         return;
     }
 
-    int ids[PRACTICE_QUESTION_COUNT];
-    int result = db_pick_questions(server->db, ids, PRACTICE_QUESTION_COUNT);
-    if (result == DB_NOT_FOUND) {
-        reply(client, "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
-        log_write("WARN", "PRACTICE_STARTED", "conn=%d user=%d result=QUESTION_BANK_INSUFFICIENT",
-                  client->id, client->user_id);
-        return;
-    }
-    if (result != DB_OK) {
-        storage_error(client, "PRACTICE");
-        return;
-    }
-    if (server->timers.count == MAX_ACTIVE_ATTEMPTS) {
-        reply(client, "503 BUSY LIMIT_EXCEEDED");
-        log_write("WARN", "PRACTICE_STARTED", "conn=%d user=%d result=LIMIT_EXCEEDED",
-                  client->id, client->user_id);
-        return;
-    }
-
-    int attempt_id = 0;
-    result = db_create_practice(server->db, client->user_id, ids, PRACTICE_QUESTION_COUNT,
-                                PRACTICE_DURATION_SEC, &attempt_id);
-    if (result == DB_DUPLICATE) {
-        reply(client, "409 CONFLICT ACTIVITY_CONFLICT");
-        log_write("WARN", "PRACTICE_STARTED", "conn=%d user=%d result=ACTIVITY_CONFLICT",
-                  client->id, client->user_id);
-        return;
-    }
-    if (result != DB_OK) {
-        storage_error(client, "PRACTICE");
-        return;
-    }
-
-    // Bắt đầu tính giờ sau khi transaction tạo bài đã commit.
     int64_t now = now_ms();
-    timer_add(&server->timers, attempt_id, client->user_id,
-              now + (int64_t)PRACTICE_DURATION_SEC * 1000);
+    attempt_t *attempt = &server->attempts[server->attempt_count];
+    memset(attempt, 0, sizeof(*attempt));
+    attempt->user_id = client->user_id;
+    strcpy(attempt->status, "ACTIVE");
+    attempt->question_count = PRACTICE_QUESTION_COUNT;
+    pick_questions(server, attempt->question_ids, PRACTICE_QUESTION_COUNT);
+    memset(attempt->answers, '-', PRACTICE_QUESTION_COUNT);
+    attempt->correct = -1;
+    attempt->deadline_ms = now + (int64_t)PRACTICE_DURATION_SEC * 1000;
+    int attempt_id = ++server->attempt_count;
+    save_data(server);
+
     log_write("INFO", "PRACTICE_STARTED", "conn=%d user=%d attempt=%d questions=%d duration=%d",
               client->id, client->user_id, attempt_id, PRACTICE_QUESTION_COUNT,
               PRACTICE_DURATION_SEC);
-
-    attempt_record attempt = {
-        .id = attempt_id, .user_id = client->user_id, .mode = "PRACTICE", .status = "ACTIVE",
-        .question_count = PRACTICE_QUESTION_COUNT, .correct_count = -1,
-    };
-    send_attempt_block(server, client, &attempt, now);
+    send_attempt_block(server, client, attempt_id, now);
 }
 
-static void handle_answer(server_t *server, client_t *client, int argc, char **argv)
+static void handle_answer(server_t *server, client_t *client, char **argv)
 {
-    int attempt_id = 0;
-    int question_id = 0;
-    if (argc != 4 || parse_positive(argv[1], &attempt_id) != 0 ||
-        parse_positive(argv[2], &question_id) != 0 || strlen(argv[3]) != 1 ||
-        strchr("ABCD-", argv[3][0]) == NULL) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
-    }
+    int attempt_id = parse_id(argv[1]);
+    int question_id = parse_id(argv[2]);
     char choice = argv[3][0];
-
-    attempt_record attempt;
-    if (!load_own_attempt(server, client, "ANSWER", attempt_id, &attempt)) {
+    if (attempt_id == 0 || question_id == 0 || strlen(argv[3]) != 1 ||
+        strchr("ABCD-", choice) == NULL) {
+        bad_request(client);
         return;
     }
-    if (strcmp(attempt.status, "ABORTED") == 0) {
+
+    attempt_t *attempt = find_own_attempt(server, client, "ANSWER", attempt_id);
+    if (attempt == NULL) {
+        return;
+    }
+    if (strcmp(attempt->status, "ABORTED") == 0) {
         reply(client, "409 CONFLICT ATTEMPT_ABORTED");
         return;
     }
-    if (strcmp(attempt.status, "ACTIVE") != 0) {
+    if (strcmp(attempt->status, "ACTIVE") != 0) {
         reply(client, "409 CONFLICT ATTEMPT_FINALIZED");
         return;
     }
-    attempt_timer *timer = timer_find(&server->timers, attempt_id);
-    if (timer == NULL) {
-        reply(client, "500 SERVER_ERROR INTERNAL_ERROR");
-        log_write("WARN", "ANSWER", "conn=%d attempt=%d result=NO_TIMER", client->id, attempt_id);
-        return;
-    }
-    if (deadline_passed(timer->deadline_ms, now_ms())) {
+    if (deadline_passed(attempt->deadline_ms, now_ms())) {
         reply(client, "409 CONFLICT DEADLINE_EXCEEDED");
         return;
     }
 
-    int result = db_save_answer(server->db, attempt_id, question_id, choice);
-    if (result == DB_NOT_FOUND) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");   // câu không thuộc bài
-        return;
+    for (int i = 0; i < attempt->question_count; i++) {
+        if (attempt->question_ids[i] == question_id) {
+            attempt->answers[i] = choice;
+            save_data(server);
+            reply(client, "200 OK SAVED %d %d %c", attempt_id, question_id, choice);
+            return;
+        }
     }
-    if (result != DB_OK) {
-        storage_error(client, "ANSWER");
-        return;
-    }
-    reply(client, "200 OK SAVED %d %d %c", attempt_id, question_id, choice);
+    bad_request(client);   // câu không thuộc bài
 }
 
-static void handle_submit(server_t *server, client_t *client, int argc, char **argv)
+static void handle_submit(server_t *server, client_t *client, char **argv)
 {
-    int attempt_id = 0;
-    if (argc != 2 || parse_positive(argv[1], &attempt_id) != 0) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
+    int attempt_id = parse_id(argv[1]);
+    attempt_t *attempt = find_own_attempt(server, client, "SUBMIT", attempt_id);
+    if (attempt == NULL) {
         return;
     }
-    attempt_record attempt;
-    if (!load_own_attempt(server, client, "SUBMIT", attempt_id, &attempt)) {
-        return;
-    }
-    if (strcmp(attempt.status, "ABORTED") == 0) {
+    if (strcmp(attempt->status, "ABORTED") == 0) {
         reply(client, "409 CONFLICT ATTEMPT_ABORTED");
         return;
     }
 
     int expired_now = 0;
-    if (strcmp(attempt.status, "ACTIVE") == 0) {
-        attempt_timer *timer = timer_find(&server->timers, attempt_id);
-        if (timer == NULL) {
-            reply(client, "500 SERVER_ERROR INTERNAL_ERROR");
-            log_write("WARN", "SUBMIT", "conn=%d attempt=%d result=NO_TIMER", client->id, attempt_id);
-            return;
-        }
+    if (strcmp(attempt->status, "ACTIVE") == 0) {
         // Tới deadline rồi mới nộp: vẫn chấm bằng đáp án đã lưu nhưng là EXPIRED.
-        expired_now = deadline_passed(timer->deadline_ms, now_ms());
-        const char *status = expired_now ? "EXPIRED" : "SUBMITTED";
-        int correct = 0;
-        if (db_finalize_attempt(server->db, attempt_id, status, &correct) != DB_OK) {
-            storage_error(client, "SUBMIT");
-            return;
-        }
-        timer_remove(&server->timers, attempt_id);
-        snprintf(attempt.status, sizeof(attempt.status), "%s", status);
-        attempt.correct_count = correct;
-        log_write("INFO", strcmp(status, "SUBMITTED") == 0 ? "ATTEMPT_SUBMITTED" : "ATTEMPT_EXPIRED",
+        expired_now = deadline_passed(attempt->deadline_ms, now_ms());
+        finalize_attempt(server, attempt, expired_now ? "EXPIRED" : "SUBMITTED");
+        log_write("INFO", expired_now ? "ATTEMPT_EXPIRED" : "ATTEMPT_SUBMITTED",
                   "conn=%d user=%d attempt=%d correct=%d total=%d",
-                  client->id, client->user_id, attempt_id, correct, attempt.question_count);
+                  client->id, client->user_id, attempt_id, attempt->correct,
+                  attempt->question_count);
     }
 
     // Bài đã chốt từ trước: trả lại đúng dòng FINAL cũ, không chấm lại.
     char score[32];
-    score_text(&attempt, score, sizeof(score));
-    reply(client, "200 OK FINAL %d %s %s", attempt_id, attempt.status, score);
+    score_text(attempt, score, sizeof(score));
+    reply(client, "200 OK FINAL %d %s %s", attempt_id, attempt->status, score);
     if (expired_now) {
         reply(client, "EVENT RESULT %d EXPIRED %s", attempt_id, score);
     }
 }
 
-static void handle_attempt_list(server_t *server, client_t *client, int argc)
+static void handle_attempt_list(server_t *server, client_t *client)
 {
-    if (argc != 1) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
-    }
-    attempt_record attempts[ATTEMPT_LIST_MAX];
     int count = 0;
-    if (db_list_attempts(server->db, client->user_id, attempts, ATTEMPT_LIST_MAX, &count) != DB_OK) {
-        storage_error(client, "ATTEMPT_LIST");
-        return;
+    for (int i = 0; i < server->attempt_count; i++) {
+        if (server->attempts[i].user_id == client->user_id) {
+            count++;
+        }
     }
     reply(client, "200 OK ATTEMPTS %d", count);
-    for (int i = 0; i < count; i++) {
-        char room[16] = "-";
+    for (int i = server->attempt_count - 1; i >= 0; i--) {   // bài mới nhất trước
+        const attempt_t *a = &server->attempts[i];
+        if (a->user_id != client->user_id) {
+            continue;
+        }
         char score[32];
-        if (attempts[i].room_id != 0) {
-            snprintf(room, sizeof(room), "%d", attempts[i].room_id);
+        score_text(a, score, sizeof(score));
+        if (a->room_id == 0) {
+            reply(client, "ATTEMPT %d PRACTICE - %s %s", i + 1, a->status, score);
+        } else {
+            reply(client, "ATTEMPT %d ROOM %d %s %s", i + 1, a->room_id, a->status, score);
         }
-        score_text(&attempts[i], score, sizeof(score));
-        reply(client, "ATTEMPT %d %s %s %s %s", attempts[i].id, attempts[i].mode, room,
-              attempts[i].status, score);
     }
 }
 
-static void handle_attempt_get(server_t *server, client_t *client, int argc, char **argv)
+static void handle_attempt_get(server_t *server, client_t *client, char **argv)
 {
-    int attempt_id = 0;
-    if (argc != 2 || parse_positive(argv[1], &attempt_id) != 0) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
-        return;
-    }
-    attempt_record attempt;
-    if (load_own_attempt(server, client, "ATTEMPT_GET", attempt_id, &attempt)) {
-        send_attempt_block(server, client, &attempt, now_ms());
+    int attempt_id = parse_id(argv[1]);
+    if (find_own_attempt(server, client, "ATTEMPT_GET", attempt_id) != NULL) {
+        send_attempt_block(server, client, attempt_id, now_ms());
     }
 }
 
-static void handle_result(server_t *server, client_t *client, int argc, char **argv)
+static void handle_result(server_t *server, client_t *client, char **argv)
 {
-    int attempt_id = 0;
-    if (argc != 2 || parse_positive(argv[1], &attempt_id) != 0) {
-        reply(client, "400 BAD_REQUEST INVALID_ARGUMENT");
+    int attempt_id = parse_id(argv[1]);
+    attempt_t *attempt = find_own_attempt(server, client, "RESULT", attempt_id);
+    if (attempt == NULL) {
         return;
     }
-    attempt_record attempt;
-    if (!load_own_attempt(server, client, "RESULT", attempt_id, &attempt)) {
-        return;
-    }
-    if (strcmp(attempt.status, "ABORTED") == 0) {
+    if (strcmp(attempt->status, "ABORTED") == 0) {
         reply(client, "409 CONFLICT ATTEMPT_ABORTED");
-        return;
-    }
-    if (strcmp(attempt.status, "ACTIVE") == 0 || !is_published(&attempt)) {
+    } else if (strcmp(attempt->status, "ACTIVE") == 0 || attempt->room_id != 0) {
         reply(client, "409 CONFLICT RESULT_NOT_AVAILABLE");
-        return;
+    } else {
+        reply(client, "200 OK RESULT %d %s %d/%d", attempt_id, attempt->status,
+              attempt->correct, attempt->question_count);
     }
-    reply(client, "200 OK RESULT %d %s %d/%d", attempt_id, attempt.status,
-          attempt.correct_count, attempt.question_count);
 }
 
-// Khách nhận 401 cho lệnh cần đăng nhập, 400 cho lệnh không tồn tại.
-// Các lệnh phòng sẽ có handler ở M3-M4.
-static void reject_guest(client_t *client, const char *command)
-{
-    static const char *protected_commands[] = {
-        "PRACTICE", "ANSWER", "SUBMIT", "ATTEMPT_LIST", "ATTEMPT_GET", "RESULT",
-        "ROOM_CREATE", "ROOM_LIST", "ROOM_JOIN", "ROOM_LEAVE", "ROOM_START", "ROOM_RESULTS",
-    };
-    for (size_t i = 0; i < sizeof(protected_commands) / sizeof(protected_commands[0]); i++) {
-        if (strcmp(command, protected_commands[i]) == 0) {
-            reply(client, "401 UNAUTHORIZED AUTH_REQUIRED");
-            log_write("WARN", "PERMISSION_DENIED", "conn=%d command=%s reason=AUTH_REQUIRED",
-                      client->id, command);
-            return;
-        }
-    }
-    reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
-}
+// ---------------------------------------------------------------------------
 
 void handle_command(server_t *server, client_t *client, char *line)
 {
+    // Tách dòng thành các từ. Server chỉ có một luồng nên dùng strtok là an toàn.
+    // argc đếm mọi từ; chỉ MAX_TOKENS từ đầu được lưu (dòng có từ thừa sẽ sai số tham số).
     char *argv[MAX_TOKENS];
-    int argc = split_tokens(line, argv, MAX_TOKENS);
+    int argc = 0;
+    for (char *token = strtok(line, " \t"); token != NULL; token = strtok(NULL, " \t")) {
+        if (argc < MAX_TOKENS) {
+            argv[argc] = token;
+        }
+        argc++;
+    }
     if (argc == 0) {
         return;   // dòng rỗng: bỏ qua
     }
-    const char *command = argv[0];
+
+    // Tên lệnh không phân biệt hoa thường.
+    char *command = argv[0];
+    for (char *p = command; *p != '\0'; p++) {
+        *p = (char)toupper((unsigned char)*p);
+    }
+
+    const command_info *info = find_command(command);
+    if (info == NULL) {
+        reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
+        return;
+    }
+    if (argc != info->argc) {
+        bad_request(client);
+        return;
+    }
+    if (info->need_login && client->user_id == 0) {
+        reply(client, "401 UNAUTHORIZED AUTH_REQUIRED");
+        log_write("WARN", "PERMISSION_DENIED", "conn=%d command=%s reason=AUTH_REQUIRED",
+                  client->id, command);
+        return;
+    }
 
     if (strcmp(command, "PING") == 0) {
-        handle_ping(client, argc);
+        reply(client, "200 OK PONG");
     } else if (strcmp(command, "QUIT") == 0) {
-        handle_quit(client, argc);
+        handle_quit(client);
+    } else if (strcmp(command, "HELP") == 0) {
+        handle_help(client);
     } else if (strcmp(command, "REGISTER") == 0) {
-        handle_register(server, client, argc, argv);
+        handle_register(server, client, argv);
     } else if (strcmp(command, "LOGIN") == 0) {
-        handle_login(server, client, argc, argv);
+        handle_login(server, client, argv);
     } else if (strcmp(command, "LOGOUT") == 0) {
-        handle_logout(client, argc);
-    } else if (client->user_id == 0) {
-        reject_guest(client, command);
+        handle_logout(client);
     } else if (strcmp(command, "PRACTICE") == 0) {
-        handle_practice(server, client, argc);
+        handle_practice(server, client);
     } else if (strcmp(command, "ANSWER") == 0) {
-        handle_answer(server, client, argc, argv);
+        handle_answer(server, client, argv);
     } else if (strcmp(command, "SUBMIT") == 0) {
-        handle_submit(server, client, argc, argv);
+        handle_submit(server, client, argv);
     } else if (strcmp(command, "ATTEMPT_LIST") == 0) {
-        handle_attempt_list(server, client, argc);
+        handle_attempt_list(server, client);
     } else if (strcmp(command, "ATTEMPT_GET") == 0) {
-        handle_attempt_get(server, client, argc, argv);
+        handle_attempt_get(server, client, argv);
     } else if (strcmp(command, "RESULT") == 0) {
-        handle_result(server, client, argc, argv);
+        handle_result(server, client, argv);
     } else {
         reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
     }

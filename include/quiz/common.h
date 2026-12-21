@@ -19,7 +19,7 @@ typedef struct {
 
 void line_buffer_init(line_buffer *buffer, size_t max_line);
 
-// Thêm byte vào cuối bộ đệm. Trả về -1 nếu không còn chỗ.
+// Thêm byte vào cuối bộ đệm (dùng trong unit test). Trả về -1 nếu không còn chỗ.
 int line_buffer_append(line_buffer *buffer, const char *bytes, size_t count);
 
 // Lấy một dòng hoàn chỉnh ra out (bỏ '\n' và '\r' cuối, thêm '\0').
@@ -32,6 +32,6 @@ int set_nonblocking(int fd);
 int send_all(int fd, const char *data, size_t len);
 
 int64_t now_ms(void);    // đồng hồ monotonic, dùng để tính hết giờ
-int64_t wall_ms(void);   // giờ thực (Unix ms), dùng để lưu DB và ghi log
+int64_t wall_ms(void);   // giờ thực (Unix ms), dùng khi ghi log
 
 #endif

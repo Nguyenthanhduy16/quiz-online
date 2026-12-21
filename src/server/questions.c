@@ -1,51 +1,11 @@
 #include "quiz/questions.h"
 
 #include <limits.h>
-#include <sys/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define FIELD_COUNT 7
-
-// Kiểm tra s là UTF-8 hợp lệ: không có byte lẻ, dạng mã hóa dài thừa,
-// surrogate (U+D800..U+DFFF) hay mã lớn hơn U+10FFFF.
-static int valid_utf8(const char *s)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p != '\0') {
-        unsigned char c = *p;
-        int extra;
-        unsigned code;
-        if (c < 0x80) {
-            p++;
-            continue;
-        } else if (c >= 0xC2 && c <= 0xDF) {
-            extra = 1;
-            code = c & 0x1F;
-        } else if (c >= 0xE0 && c <= 0xEF) {
-            extra = 2;
-            code = c & 0x0F;
-        } else if (c >= 0xF0 && c <= 0xF4) {
-            extra = 3;
-            code = c & 0x07;
-        } else {
-            return 0;   // 0x80-0xC1 hoặc 0xF5-0xFF không thể đứng đầu ký tự
-        }
-        for (int i = 1; i <= extra; i++) {
-            if ((p[i] & 0xC0) != 0x80) {
-                return 0;   // thiếu byte tiếp nối (kể cả gặp '\0')
-            }
-            code = (code << 6) | (p[i] & 0x3F);
-        }
-        if ((extra == 2 && code < 0x800) || (extra == 3 && code < 0x10000) ||
-            (code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF) {
-            return 0;
-        }
-        p += extra + 1;
-    }
-    return 1;
-}
 
 // Bỏ dấu cách/tab ở hai đầu, trả về con trỏ tới phần còn lại.
 static char *trim(char *s)
@@ -60,7 +20,7 @@ static char *trim(char *s)
     return s;
 }
 
-// Kiểm tra một trường văn bản rồi chép vào out (out có ít nhất max + 1 byte).
+// Chép một trường văn bản vào out (out có ít nhất max + 1 byte).
 static int copy_text(const char *field, size_t max, char *out, const char **error)
 {
     size_t len = strlen(field);
@@ -69,80 +29,47 @@ static int copy_text(const char *field, size_t max, char *out, const char **erro
         return -1;
     }
     if (len > max) {
-        *error = max == QUESTION_TEXT_MAX ? "question text longer than 1024 bytes"
-                                          : "option longer than 256 bytes";
-        return -1;
-    }
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)field[i];
-        if (c < 0x20 || c == 0x7F) {
-            *error = "control character in text";
-            return -1;
-        }
-    }
-    if (!valid_utf8(field)) {
-        *error = "invalid UTF-8";
+        *error = "field too long";
         return -1;
     }
     memcpy(out, field, len + 1);
     return 0;
 }
 
-static int parse_id(const char *field, int *id)
-{
-    if (*field == '\0' || strspn(field, "0123456789") != strlen(field)) {
-        return -1;
-    }
-    char *end;
-    long value = strtol(field, &end, 10);
-    if (value < 1 || value > INT_MAX) {
-        return -1;   // strtol trả LONG_MAX khi tràn, cũng bị chặn ở đây
-    }
-    *id = (int)value;
-    return 0;
-}
-
 int parse_question_line(char *line, question_record *question, const char **error)
 {
-    size_t len = strlen(line);
-    if (len > 0 && line[len - 1] == '\n') {
-        line[--len] = '\0';
-    }
-    if (len > 0 && line[len - 1] == '\r') {
-        line[--len] = '\0';
-    }
+    line[strcspn(line, "\r\n")] = '\0';
     if (line[strspn(line, " \t")] == '\0' || line[0] == '#') {
         return 0;
     }
 
     char *fields[FIELD_COUNT];
     int count = 0;
-    char *start = line;
-    for (;;) {
+    for (char *start = line; start != NULL; count++) {
         if (count == FIELD_COUNT) {
             *error = "expected 7 fields separated by '|'";
             return -1;
         }
-        fields[count++] = start;
         char *bar = strchr(start, '|');
-        if (bar == NULL) {
-            break;
+        if (bar != NULL) {
+            *bar = '\0';
         }
-        *bar = '\0';
-        start = bar + 1;
+        fields[count] = trim(start);
+        start = bar == NULL ? NULL : bar + 1;
     }
     if (count != FIELD_COUNT) {
         *error = "expected 7 fields separated by '|'";
         return -1;
     }
-    for (int i = 0; i < FIELD_COUNT; i++) {
-        fields[i] = trim(fields[i]);
-    }
 
-    if (parse_id(fields[0], &question->id) != 0) {
+    // Chỉ chấp nhận chữ số; strtol trả LONG_MAX khi tràn nên cũng bị chặn bởi INT_MAX.
+    long id = strtol(fields[0], NULL, 10);
+    if (*fields[0] == '\0' || strspn(fields[0], "0123456789") != strlen(fields[0]) ||
+        id < 1 || id > INT_MAX) {
         *error = "id must be an integer from 1 to 2147483647";
         return -1;
     }
+    question->id = (int)id;
     if (copy_text(fields[1], QUESTION_TEXT_MAX, question->text, error) != 0) {
         return -1;
     }
@@ -171,28 +98,14 @@ int load_question_file(const char *path, question_record **questions, int *count
 
     question_record *list = NULL;
     int used = 0;
-    int capacity = 0;
     int line_number = 0;
-    char *line = NULL;
-    size_t line_size = 0;
+    char line[4096];
     int failed = 0;
-
-    ssize_t length;
-    while ((length = getline(&line, &line_size, file)) >= 0) {
+    while (!failed && fgets(line, sizeof(line), file) != NULL) {
         line_number++;
-        if (memchr(line, '\0', (size_t)length) != NULL) {
-            snprintf(error, error_size, "line %d: unexpected NUL byte", line_number);
-            failed = 1;
-            break;
-        }
-        char *text = line;
-        if (line_number == 1 && strncmp(text, "\xEF\xBB\xBF", 3) == 0) {
-            text += 3;   // BOM UTF-8 do một số trình soạn thảo thêm vào
-        }
-
         question_record question;
         const char *reason = NULL;
-        int result = parse_question_line(text, &question, &reason);
+        int result = parse_question_line(line, &question, &reason);
         if (result == 0) {
             continue;
         }
@@ -205,42 +118,26 @@ int load_question_file(const char *path, question_record **questions, int *count
             if (list[i].id == question.id) {
                 snprintf(error, error_size, "line %d: duplicate id %d", line_number, question.id);
                 failed = 1;
-                break;
             }
         }
-        if (failed) {
-            break;
-        }
-        if (used == QUESTION_FILE_MAX) {
-            snprintf(error, error_size, "line %d: more than %d questions",
-                     line_number, QUESTION_FILE_MAX);
+        // Tăng mảng từng câu một: file câu hỏi nhỏ và chỉ đọc một lần.
+        question_record *bigger = failed ? NULL : realloc(list, (size_t)(used + 1) * sizeof(*list));
+        if (bigger == NULL) {
+            if (!failed) {
+                snprintf(error, error_size, "out of memory");
+            }
             failed = 1;
             break;
         }
-        if (used == capacity) {
-            int new_capacity = capacity == 0 ? 64 : capacity * 2;
-            question_record *bigger = realloc(list, (size_t)new_capacity * sizeof(*list));
-            if (bigger == NULL) {
-                snprintf(error, error_size, "out of memory");
-                failed = 1;
-                break;
-            }
-            list = bigger;
-            capacity = new_capacity;
-        }
+        list = bigger;
         list[used++] = question;
     }
+    fclose(file);
 
-    if (!failed && ferror(file)) {
-        snprintf(error, error_size, "read error");
-        failed = 1;
-    }
     if (!failed && used == 0) {
         snprintf(error, error_size, "no questions in file");
         failed = 1;
     }
-    free(line);
-    fclose(file);
     if (failed) {
         free(list);
         return -1;
