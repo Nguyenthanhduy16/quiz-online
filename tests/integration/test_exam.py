@@ -1,4 +1,4 @@
-"""Thi phòng qua TCP (EXAM-01..03, SUB-05/06, RES-01..03, ACL-02/04, DATA-02)."""
+"""Thi phòng qua TCP (EXAM-01..03, SUB-05/06, RES-01..03, ACL-02/04, DATA-01/02, LOG-01)."""
 import test_practice as practice
 import test_transport as transport
 
@@ -117,6 +117,76 @@ class ExamTests(ExamTestCase):
         logs = "\n".join(self.log_lines())
         self.assertEqual(logs.count("ATTEMPT_EXPIRED"), 2)
         self.assertIn("ROOM_FINISHED room=1", logs)
+
+    def test_member_reconnects_during_exam(self):
+        # P5-01, AUTH-06, RES-03: mất kết nối vẫn tính giờ; đăng nhập lại lấy bài với
+        # đáp án đã lưu, offline lúc hết giờ thì xem điểm sau khi đăng nhập.
+        host, (alice, bob) = self.room_with_members(3, "alice", "bob")
+        self.assertEqual(host.command("ROOM_START 1"), "200 OK STARTED 1 3")
+        exam = self.read_exam(alice, 1, 1, 3)
+        self.read_exam(bob, 1, 2, 3)
+        self.assertEqual(alice.command(f"ANSWER 1 {exam[0]} A"), f"200 OK SAVED 1 {exam[0]} A")
+        alice.close()
+
+        alice = self.connect()
+        self.assertEqual(alice.command("ATTEMPT_GET 1"), "401 UNAUTHORIZED AUTH_REQUIRED")
+        self.assertEqual(alice.command("LOGIN alice 12345678"), "200 OK LOGGED_IN 2 alice")
+        header, lines = self.block(alice, "ATTEMPT_GET 1")
+        self.assertRegex(header, r"^200 OK ATTEMPT 1 ACTIVE [0-3] 5$")
+        self.assertEqual([line.split()[:3] for line in lines][0], ["Q", str(exam[0]), "A"])
+        self.assertEqual([int(line.split()[1]) for line in lines], exam)
+        self.assertEqual(alice.command(f"ANSWER 1 {exam[1]} A"), f"200 OK SAVED 1 {exam[1]} A")
+        alice.close()   # offline lúc hết giờ: không nhận event, không mất điểm
+
+        self.assertEqual(bob.read_line(), "EVENT RESULT 2 EXPIRED 0/5")
+        self.assertEqual(bob.read_line(), "EVENT ROOM_FINISHED 1")
+        self.assertEqual(host.read_line(), "EVENT ROOM_FINISHED 1")
+        alice = self.connect()
+        self.assertEqual(alice.command("LOGIN alice 12345678"), "200 OK LOGGED_IN 2 alice")
+        self.assertEqual(self.block(alice, "ATTEMPT_LIST")[1], ["ATTEMPT 1 ROOM 1 EXPIRED 2/5"])
+        self.assertEqual(alice.command("RESULT 1"), "200 OK RESULT 1 EXPIRED 2/5")
+        disconnects = [line for line in self.log_lines() if " DISCONNECT " in line]
+        self.assertEqual(sum(" user=2 " in line for line in disconnects), 2)
+
+    def test_restart_keeps_finished_rooms_waiting_rooms_and_practice(self):
+        # DATA-01, DATA-02: chỉ hoạt động đang dở bị hủy; điểm đã công bố, phòng chờ
+        # và thành viên còn nguyên. Phiên không được khôi phục.
+        host, (alice,) = self.room_with_members(1, "alice")
+        self.assertEqual(host.command("ROOM_START 1"), "200 OK STARTED 1 1")
+        exam = self.read_exam(alice, 1, 1, 1)
+        alice.command(f"ANSWER 1 {exam[0]} A")
+        self.assertEqual(alice.command("SUBMIT 1"), "200 OK FINAL 1 SUBMITTED PENDING")
+        self.assertEqual(alice.read_line(), "EVENT RESULT 1 SUBMITTED 1/5")
+        self.assertEqual(alice.read_line(), "EVENT ROOM_FINISHED 1")
+        self.assertEqual(host.read_line(), "EVENT ROOM_FINISHED 1")
+        practice, _, _, _ = self.start_practice(alice)
+        self.assertEqual(alice.command(f"SUBMIT {practice}"),
+                         f"200 OK FINAL {practice} SUBMITTED 0/10")
+
+        bob = self.user("bob")
+        self.assertEqual(bob.command("ROOM_CREATE 1 30"), "200 OK ROOM 2")
+        carol = self.user("carol")
+        self.assertEqual(carol.command("ROOM_JOIN 2"), "200 OK JOINED 2 1")
+        self.stop_server()
+        self.start_server()
+
+        host = self.connect()
+        self.assertEqual(host.command("ROOM_LIST"), "401 UNAUTHORIZED AUTH_REQUIRED")
+        host.command("LOGIN host 12345678")
+        self.assertEqual(self.block(host, "ROOM_LIST")[1],
+                         ["ROOM 2 bob WAITING 1 30 1", "ROOM 1 host FINISHED 5 1 1"])
+        self.assertEqual(self.block(host, "ROOM_RESULTS 1"),
+                         ("200 OK RESULTS 1 1", ["R alice SUBMITTED 1/5"]))
+        alice = self.connect()
+        alice.command("LOGIN alice 12345678")
+        self.assertEqual(alice.command("RESULT 1"), "200 OK RESULT 1 SUBMITTED 1/5")
+        self.assertEqual(alice.command(f"RESULT {practice}"),
+                         f"200 OK RESULT {practice} SUBMITTED 0/10")
+        carol = self.connect()
+        carol.command("LOGIN carol 12345678")
+        self.assertEqual(carol.command("ROOM_JOIN 2"), "200 OK JOINED 2 1")   # vẫn là thành viên
+        self.assertEqual(carol.command("PRACTICE"), "409 CONFLICT ACTIVITY_CONFLICT")
+        self.assertNotIn("ATTEMPT_ABORTED", "\n".join(self.log_lines()))
 
     def test_restart_aborts_a_running_room(self):
         # DATA-02, A-11: kể cả bài đã nộp sớm cũng bị hủy, không công bố điểm.

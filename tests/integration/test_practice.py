@@ -266,6 +266,30 @@ class PracticeTests(PracticeTestCase):
                       "\n".join(self.log_lines()))
 
 
+    def test_deleted_question_is_shown_as_deleted(self):
+        # DATA-05: câu bị xóa khỏi file câu hỏi; bài cũ vẫn đọc được, điểm đã chấm giữ nguyên.
+        client = self.user("erin")
+        attempt, _, _, questions = self.start_practice(client)
+        for question in questions:
+            client.command(f"ANSWER {attempt} {question} A")
+        self.assertEqual(client.command(f"SUBMIT {attempt}"),
+                         f"200 OK FINAL {attempt} SUBMITTED 10/10")
+        self.stop_server()
+        removed = questions[0]
+        lines = bank_text(self.BANK_SIZE).splitlines()
+        self.questions.write_text("\n".join(lines[:removed - 1] + lines[removed:]) + "\n",
+                                  encoding="utf-8")
+        self.start_server()
+
+        client = self.connect()
+        client.command("LOGIN erin 12345678")
+        header, lines = self.block(client, f"ATTEMPT_GET {attempt}")
+        self.assertEqual(header, f"200 OK ATTEMPT {attempt} SUBMITTED 0 10")
+        self.assertEqual(lines[0], f"Q {removed} A (deleted)|-|-|-|-")
+        self.assertEqual(client.command(f"RESULT {attempt}"),
+                         f"200 OK RESULT {attempt} SUBMITTED 10/10")
+
+
 class PracticeExpiryTests(PracticeTestCase):
     SERVER = transport.BIN / "quiz_server_short"
 
