@@ -78,7 +78,7 @@ Mỗi mốc tạo chương trình chạy được và kiểm tra điều kiện 
 - P5-01: Sau khi login lại, ATTEMPT_LIST/ATTEMPT_GET lấy lại bài và đáp án đã lưu; kết quả người offline xem được sau khi login.
 - P5-02: Khôi phục khi server restart: ABORTED bài bị gián đoạn, giữ room chờ và lịch sử đã công bố.
 - P5-03: Hoàn thiện log sự kiện, đường lỗi, client chậm, lỗi DB/log.
-- P5-04: Chỉ báo thành công sau commit. Kiểm tra giải phóng phiên và bộ đệm khi đóng kết nối.
+- P5-04: Phản hồi theo quy ước lưu file ở [đặc tả dữ liệu](04-DU_LIEU.md#5-lưu-và-lỗi-ghi-file) (ghi `.tmp` rồi `rename`; ghi lỗi thì log `STORAGE_ERROR` và vẫn phục vụ). Kiểm tra giải phóng phiên và bộ đệm khi đóng kết nối.
 
 **Hoàn thành khi:** kill/restart không làm mất tài khoản/kết quả đã commit; bài đang thi bị ghi ABORTED đúng spec; không tạo điểm 0 giả; log đủ truy vết và không có password/hash. FR-13 và các yêu cầu bền vững.
 
@@ -124,7 +124,7 @@ Test phải tự tạo thư mục dữ liệu/log tạm, không ghi đè dữ li
 
 ## 5. Cách tiếp tục ở phiên làm việc sau
 
-Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M5**: kiểm tra lại khôi phục sau mất kết nối và restart (P5-01/02 đã có phần lớn qua test M2–M4), hoàn thiện log (P5-03) và giải phóng tài nguyên (P5-04). Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
+Đọc README, đề bài, các quyết định A/ADR và mốc hiện tại trước khi code. Tiếp theo là **M6**: chạy lại toàn bộ ma trận kiểm thử và `make test-sanitize` trên Linux (P6-01..03), hoàn thiện README, script demo và báo cáo (P6-04/05). Sau mỗi mốc, cập nhật bảng tiến độ bằng kết quả chạy thực tế và đường dẫn kiểm thử.
 
 | Mốc | Trạng thái | Bằng chứng |
 | --- | --- | --- |
@@ -134,5 +134,5 @@ Test phải tự tạo thư mục dữ liệu/log tạm, không ghi đè dữ li
 | M3 | Hoàn thành phòng chờ | Tạo, liệt kê, tham gia, rời phòng, kiểm tra quyền và gửi cập nhật sĩ số. M3 kiểm tra điều kiện bắt đầu, M4 thực hiện chuyển trạng thái và phát đề. Xem [kết quả M3](06-KIEM_THU_VA_DEMO.md#kết-quả-m3). |
 | Tối giản | Hoàn thành | Bỏ SQLite: dữ liệu trong mảng RAM, lưu `users.txt`/`attempts.txt`/`rooms.txt` bằng `storage.c`; đọc câu hỏi trực tiếp từ file (bỏ `--import-questions`); deadline nằm trong bài làm (bỏ bảng timer); gộp `rooms.c` vào `commands.c`; client chỉ chuyển tiếp, server nhận lệnh chữ thường và có `HELP`. Xem [kết quả tối giản](06-KIEM_THU_VA_DEMO.md#kết-quả-tối-giản-bỏ-sqlite). |
 | M4 | Hoàn thành (P4-01 đến P4-05) | ROOM_START chốt đề và deadline cho mọi thí sinh, kể cả offline; nộp sớm trả PENDING; hết giờ chấm bài ACTIVE, chuyển FINISHED rồi gửi EVENT RESULT và ROOM_FINISHED; ROOM_RESULTS cho chủ phòng; restart hủy phòng đang thi. Xem [kết quả M4](06-KIEM_THU_VA_DEMO.md#kết-quả-m4). |
-| M5 | Chưa bắt đầu | — |
+| M5 | Hoàn thành (P5-01 đến P5-04) | Thí sinh mất kết nối giữa giờ thi đăng nhập lại lấy bài kèm đáp án đã lưu, offline lúc hết giờ vẫn xem được điểm; restart giữ phòng chờ, thành viên, điểm đã công bố; câu bị xóa hiện `(deleted)`; ghi file lỗi giữ file cũ; log lệnh phòng thất bại có lệnh và mã phòng. Xem [kết quả M5](06-KIEM_THU_VA_DEMO.md#kết-quả-m5). |
 | M6 | Chưa bắt đầu | — |

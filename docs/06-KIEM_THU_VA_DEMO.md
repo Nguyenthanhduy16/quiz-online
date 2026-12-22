@@ -65,6 +65,14 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - [test_storage](../tests/unit/test_storage.c) thêm ca khôi phục phòng RUNNING và từ chối file có bài trỏ tới phòng không tồn tại.
 - Trên macOS, 5 bộ unit test và 44 ca tích hợp đạt khi chạy thường (3 lần liên tiếp) và với UBSan. AddressSanitizer vẫn dừng khi khởi tạo (`asan_init_is_running`), cần chạy `make test-sanitize` trên Linux.
 
+### Kết quả M5
+
+- [test_exam](../tests/integration/test_exam.py) thêm 2 ca. P5-01, AUTH-06, RES-03: thí sinh lưu đáp án rồi mất kết nối, đăng nhập lại thấy đáp án đã lưu và thời gian còn lại, làm tiếp, offline lúc hết giờ rồi đăng nhập xem điểm; log có hai lần DISCONNECT của người đó. DATA-01/02: restart sau khi có phòng FINISHED, bài luyện tập SUBMITTED và phòng WAITING có thành viên; tất cả còn nguyên, phải đăng nhập lại, không có ATTEMPT_ABORTED. Ca EXAM-02 kiểm tra thêm dòng log `PERMISSION_DENIED ... command=ROOM_START room=1 result=NOT_OWNER` (LOG-01).
+- [test_practice](../tests/integration/test_practice.py) thêm DATA-05 (xóa một câu khỏi file câu hỏi rồi restart: bài cũ hiện `Q <id> A (deleted)|-|-|-|-`, điểm đã chấm không đổi) và LOG-02 (log ghi vào `/dev/full`: server báo stderr, vẫn chấm bài hết giờ). Ca LOG-02 chỉ chạy trên Linux, bị bỏ qua trên macOS.
+- [test_storage](../tests/unit/test_storage.c) thêm DATA-03: không tạo được file tạm thì `storage_save` trả lỗi, `attempts.txt` cũ còn nguyên; lần lưu sau ghi bù.
+- Lệnh phòng thất bại ghi log kèm `command=` và `room=`; lỗi 403 ghi thành `PERMISSION_DENIED` (`fail_room` trong `commands.c`).
+- Trên macOS, 5 bộ unit test và 48 ca tích hợp (1 ca bỏ qua) đạt khi chạy thường (3 lần liên tiếp) và với UBSan. AddressSanitizer và ca LOG-02 cần chạy trên Linux.
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |
