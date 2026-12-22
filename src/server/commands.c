@@ -84,6 +84,16 @@ static void fail(client_t *client, const char *event, const char *error)
               strrchr(error, ' ') + 1);
 }
 
+// Như fail() nhưng cho lệnh phòng: log thêm lệnh và mã phòng để truy vết.
+// Lỗi 403 ghi thành PERMISSION_DENIED giống các lệnh bài làm.
+static void fail_room(client_t *client, const char *command, int room_id, const char *error)
+{
+    const char *event = strncmp(error, "403", 3) == 0 ? "PERMISSION_DENIED" : command;
+    reply(client, "%s", error);
+    log_write("WARN", event, "conn=%d user=%d command=%s room=%d result=%s", client->id,
+              client->user_id, command, room_id, strrchr(error, ' ') + 1);
+}
+
 // Ghi dữ liệu ra file. Nếu lỗi thì dữ liệu vẫn còn trong RAM và được ghi lại
 // ở lần lưu sau (mỗi lần lưu viết lại toàn bộ file).
 static void save_data(server_t *server)
@@ -575,7 +585,7 @@ static room_t *find_room(server_t *server, client_t *client, const char *command
         return NULL;
     }
     if (room_id > server->room_count) {
-        fail(client, command, "404 NOT_FOUND ROOM_NOT_FOUND");
+        fail_room(client, command, room_id, "404 NOT_FOUND ROOM_NOT_FOUND");
         return NULL;
     }
     return &server->rooms[room_id - 1];
@@ -650,7 +660,7 @@ static void handle_room_join(server_t *server, client_t *client, char **argv)
         return;
     }
     if (strcmp(room->state, "WAITING") != 0) {
-        fail(client, "ROOM_JOIN", "409 CONFLICT ROOM_NOT_WAITING");
+        fail_room(client, "ROOM_JOIN", room_id, "409 CONFLICT ROOM_NOT_WAITING");
         return;
     }
     if (member_index(room, client->user_id) >= 0) {
@@ -658,11 +668,11 @@ static void handle_room_join(server_t *server, client_t *client, char **argv)
         return;
     }
     if (user_busy(server, client->user_id)) {
-        fail(client, "ROOM_JOIN", "409 CONFLICT ACTIVITY_CONFLICT");
+        fail_room(client, "ROOM_JOIN", room_id, "409 CONFLICT ACTIVITY_CONFLICT");
         return;
     }
     if (room->member_count == ROOM_CAPACITY) {
-        fail(client, "ROOM_JOIN", "409 CONFLICT ROOM_FULL");
+        fail_room(client, "ROOM_JOIN", room_id, "409 CONFLICT ROOM_FULL");
         return;
     }
 
@@ -682,12 +692,12 @@ static void handle_room_leave(server_t *server, client_t *client, char **argv)
         return;
     }
     if (strcmp(room->state, "WAITING") != 0) {
-        fail(client, "ROOM_LEAVE", "409 CONFLICT ROOM_NOT_WAITING");
+        fail_room(client, "ROOM_LEAVE", room_id, "409 CONFLICT ROOM_NOT_WAITING");
         return;
     }
     int index = member_index(room, client->user_id);
     if (index < 0) {
-        fail(client, "ROOM_LEAVE", "403 FORBIDDEN NOT_MEMBER");
+        fail_room(client, "ROOM_LEAVE", room_id, "403 FORBIDDEN NOT_MEMBER");
         return;
     }
 
@@ -738,15 +748,15 @@ static void handle_room_start(server_t *server, client_t *client, char **argv)
         return;
     }
     if (room->owner_id != client->user_id) {
-        fail(client, "PERMISSION_DENIED", "403 FORBIDDEN NOT_OWNER");
+        fail_room(client, "ROOM_START", room_id, "403 FORBIDDEN NOT_OWNER");
     } else if (strcmp(room->state, "WAITING") != 0) {
-        fail(client, "ROOM_START", "409 CONFLICT ROOM_NOT_WAITING");
+        fail_room(client, "ROOM_START", room_id, "409 CONFLICT ROOM_NOT_WAITING");
     } else if (room->member_count == 0) {
-        fail(client, "ROOM_START", "409 CONFLICT ROOM_EMPTY");
+        fail_room(client, "ROOM_START", room_id, "409 CONFLICT ROOM_EMPTY");
     } else if (server->question_count < room->question_count) {
-        fail(client, "ROOM_START", "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
+        fail_room(client, "ROOM_START", room_id, "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
     } else if (server->attempt_count + room->member_count > MAX_ATTEMPTS) {
-        fail(client, "ROOM_START", "503 BUSY LIMIT_EXCEEDED");
+        fail_room(client, "ROOM_START", room_id, "503 BUSY LIMIT_EXCEEDED");
     } else {
         start_room(server, client, room_id);
     }
@@ -761,11 +771,11 @@ static void handle_room_results(server_t *server, client_t *client, char **argv)
         return;
     }
     if (room->owner_id != client->user_id) {
-        fail(client, "PERMISSION_DENIED", "403 FORBIDDEN NOT_OWNER");
+        fail_room(client, "ROOM_RESULTS", room_id, "403 FORBIDDEN NOT_OWNER");
         return;
     }
     if (strcmp(room->state, "FINISHED") != 0) {
-        fail(client, "ROOM_RESULTS", "409 CONFLICT ROOM_NOT_FINISHED");
+        fail_room(client, "ROOM_RESULTS", room_id, "409 CONFLICT ROOM_NOT_FINISHED");
         return;
     }
 

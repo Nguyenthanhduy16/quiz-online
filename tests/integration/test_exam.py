@@ -65,8 +65,13 @@ class ExamTests(ExamTestCase):
         self.assertEqual(host.command(f"ANSWER 1 {exam[0]} A"), "403 FORBIDDEN NOT_OWNER")
         for client in (host, alice, carol):
             self.assertEqual(client.command("PRACTICE"), "409 CONFLICT ACTIVITY_CONFLICT")
-        self.assertIn("ROOM_STARTED user=1 room=1 members=3 questions=5 duration=60",
-                      "\n".join(self.log_lines()))
+        logs = "\n".join(self.log_lines())
+        self.assertIn("ROOM_STARTED user=1 room=1 members=3 questions=5 duration=60", logs)
+        # LOG-01: lần bị từ chối ghi rõ ai, lệnh nào, phòng nào.
+        self.assertRegex(logs, r"WARN PERMISSION_DENIED conn=\d+ user=2 command=ROOM_START "
+                               r"room=1 result=NOT_OWNER")
+        self.assertRegex(logs, r"WARN ROOM_START conn=\d+ user=1 command=ROOM_START "
+                               r"room=1 result=ROOM_NOT_WAITING")
 
     def test_scores_are_published_only_when_time_runs_out(self):
         # SUB-05, SUB-06, RES-01..03, ACL-04
