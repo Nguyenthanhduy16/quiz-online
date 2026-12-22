@@ -2,6 +2,7 @@
 import os
 import subprocess
 import time
+import unittest
 
 import test_transport as transport
 
@@ -337,6 +338,22 @@ class PracticeExpiryTests(PracticeTestCase):
         self.assertIn("200 OK ATTEMPT", client.command("PRACTICE"))   # lần lưu này thành công
         rows = (self.data / "attempts.txt").read_text().splitlines()
         self.assertTrue(rows[0].startswith(f"{attempt} 1 0 EXPIRED 1 "), rows)
+
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "cần /dev/full của Linux")
+    def test_log_write_error_keeps_exam_running(self):
+        # LOG-02: ghi log lỗi giữa chừng thì báo stderr, server vẫn chấm bài hết giờ.
+        self.stop_server()
+        self.log = transport.Path("/dev/full")
+        self.start_server()
+        client = self.user("frank")
+        attempt, _, _, _ = self.start_practice(client)
+        self.assertEqual(client.read_line(), f"EVENT RESULT {attempt} EXPIRED 0/10")
+        self.assertEqual(client.command("PING"), "200 OK PONG")
+        self.server.terminate()
+        _, errors = self.server.communicate(timeout=5)
+        self.server = None
+        self.assertIn("Write log", errors)
 
 
 class SmallBankTests(PracticeTestCase):

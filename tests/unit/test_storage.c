@@ -1,4 +1,4 @@
-// Unit test cho storage.c: ghi rồi đọc lại users/attempts/rooms (DATA-01, DATA-02).
+// Unit test cho storage.c: ghi rồi đọc lại users/attempts/rooms (DATA-01..03).
 #include "quiz/storage.h"
 
 #include <stdio.h>
@@ -186,6 +186,47 @@ static void test_running_room_is_aborted(const char *dir)
     }
 }
 
+static int file_equals(const char *dir, const char *name, const char *expected)
+{
+    char path[256];
+    char content[256] = {0};
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return 0;
+    }
+    size_t length = fread(content, 1, sizeof(content) - 1, file);
+    fclose(file);
+    return length == strlen(expected) && memcmp(content, expected, length) == 0;
+}
+
+// DATA-03: không ghi được file tạm thì file cũ còn nguyên, không để lại nửa file.
+static void test_failed_save_keeps_old_file(const char *dir)
+{
+    char temp[256];
+    const char *old = "1 1 0 SUBMITTED 2 3 7,2,40 A-C\n";
+    write_file(dir, "attempts.txt", old);
+    snprintf(temp, sizeof(temp), "%s/attempts.txt.tmp", dir);
+    CHECK(mkdir(temp, 0700) == 0);   // fopen("w") lên một thư mục sẽ lỗi
+
+    memset(&saved, 0, sizeof(saved));
+    saved.data_dir = dir;
+    fill(&saved);
+    CHECK(storage_save(&saved) == -1);
+    CHECK(file_equals(dir, "attempts.txt", old));
+
+    rmdir(temp);
+    CHECK(storage_save(&saved) == 0);   // lần lưu sau ghi bù
+    CHECK(!file_equals(dir, "attempts.txt", old));
+
+    char path[256];
+    const char *names[] = {"users.txt", "attempts.txt", "rooms.txt"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        unlink(path);
+    }
+}
+
 int main(void)
 {
     char dir[64];
@@ -197,6 +238,7 @@ int main(void)
     test_save_and_load(dir);
     test_missing_and_bad_files(dir);
     test_running_room_is_aborted(dir);
+    test_failed_save_keeps_old_file(dir);
     rmdir(dir);
     if (failures == 0) {
         printf("test_storage: all checks passed\n");
