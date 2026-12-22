@@ -20,6 +20,7 @@ static const char *HELP_LINES[] = {
     "PRACTICE    ANSWER <attempt> <question> <A|B|C|D|->    SUBMIT <attempt>",
     "ATTEMPT_LIST    ATTEMPT_GET <attempt>    RESULT <attempt>",
     "ROOM_CREATE <questions> <seconds>    ROOM_LIST    ROOM_JOIN <room>    ROOM_LEAVE <room>",
+    "ROOM_START <room>    ROOM_RESULTS <room>",
 };
 
 // Mọi lệnh: số từ (tính cả tên lệnh) và có cần đăng nhập không.
@@ -36,8 +37,7 @@ static const command_info COMMANDS[] = {
     {"PRACTICE", 1, 1},     {"ANSWER", 4, 1},      {"SUBMIT", 2, 1},
     {"ATTEMPT_LIST", 1, 1}, {"ATTEMPT_GET", 2, 1}, {"RESULT", 2, 1},
     {"ROOM_CREATE", 3, 1},  {"ROOM_LIST", 1, 1},   {"ROOM_JOIN", 2, 1},
-    {"ROOM_LEAVE", 2, 1},   {"ROOM_START", 2, 1},
-    {"ROOM_RESULTS", 2, 1},   // M4: chưa có handler, người đã đăng nhập nhận UNKNOWN_COMMAND
+    {"ROOM_LEAVE", 2, 1},   {"ROOM_START", 2, 1},  {"ROOM_RESULTS", 2, 1},
 };
 
 #define COUNT(array) ((int)(sizeof(array) / sizeof((array)[0])))
@@ -250,6 +250,24 @@ static void pick_questions(server_t *server, int *ids, int count)
     }
 }
 
+// Thêm một bài ACTIVE với đề ids và hạn deadline_ms. Trả về attempt_id.
+// Người gọi kiểm tra trước mảng attempts còn chỗ.
+static int add_attempt(server_t *server, int user_id, int room_id, const int *ids, int count,
+                       int64_t deadline_ms)
+{
+    attempt_t *attempt = &server->attempts[server->attempt_count];
+    memset(attempt, 0, sizeof(*attempt));
+    attempt->user_id = user_id;
+    attempt->room_id = room_id;
+    strcpy(attempt->status, "ACTIVE");
+    attempt->question_count = count;
+    memcpy(attempt->question_ids, ids, (size_t)count * sizeof(ids[0]));
+    memset(attempt->answers, '-', (size_t)count);
+    attempt->correct = -1;
+    attempt->deadline_ms = deadline_ms;
+    return ++server->attempt_count;
+}
+
 // Lấy bài theo ID và kiểm tra bài thuộc người đang đăng nhập.
 // Trả về NULL (đã trả lỗi cho client) nếu ID sai, không có bài hoặc bài của người khác.
 static attempt_t *find_own_attempt(server_t *server, client_t *client, const char *command,
@@ -273,25 +291,22 @@ static attempt_t *find_own_attempt(server_t *server, client_t *client, const cha
     return attempt;
 }
 
-// Điểm dạng "7/10", "PENDING" hoặc "-". Bài luyện tập công bố ngay khi chốt;
-// bài phòng chờ phòng kết thúc (M4).
-static void score_text(const attempt_t *attempt, char *out, size_t size)
+// Bài luyện tập công bố điểm ngay khi chốt; bài phòng chỉ khi phòng đã FINISHED.
+static int score_published(server_t *server, const attempt_t *attempt)
 {
-    format_score(out, size, attempt->status, attempt->correct, attempt->question_count,
-                 attempt->room_id == 0);
+    return attempt->room_id == 0 || strcmp(server->rooms[attempt->room_id - 1].state, "FINISHED") == 0;
 }
 
-// Khối bài làm: "200 OK ATTEMPT <id> <status> <remaining_sec> <N>" + N dòng Q.
-// Không gửi đáp án đúng.
-static void send_attempt_block(server_t *server, client_t *client, int attempt_id, int64_t now)
+// Điểm dạng "7/10", "PENDING" hoặc "-".
+static void score_text(server_t *server, const attempt_t *attempt, char *out, size_t size)
 {
-    const attempt_t *attempt = &server->attempts[attempt_id - 1];
-    int remaining = 0;
-    if (strcmp(attempt->status, "ACTIVE") == 0) {
-        remaining = remaining_sec(attempt->deadline_ms, now);
-    }
-    reply(client, "200 OK ATTEMPT %d %s %d %d", attempt_id, attempt->status, remaining,
-          attempt->question_count);
+    format_score(out, size, attempt->status, attempt->correct, attempt->question_count,
+                 score_published(server, attempt));
+}
+
+// N dòng Q của bài, kèm đáp án đã lưu. Không gửi đáp án đúng.
+static void send_questions(server_t *server, client_t *client, const attempt_t *attempt)
+{
     for (int i = 0; i < attempt->question_count; i++) {
         const question_record *q = find_question(server, attempt->question_ids[i]);
         if (q == NULL) {
@@ -304,7 +319,21 @@ static void send_attempt_block(server_t *server, client_t *client, int attempt_i
     }
 }
 
+// Khối bài làm: "200 OK ATTEMPT <id> <status> <remaining_sec> <N>" + N dòng Q.
+static void send_attempt_block(server_t *server, client_t *client, int attempt_id, int64_t now)
+{
+    const attempt_t *attempt = &server->attempts[attempt_id - 1];
+    int remaining = 0;
+    if (strcmp(attempt->status, "ACTIVE") == 0) {
+        remaining = remaining_sec(attempt->deadline_ms, now);
+    }
+    reply(client, "200 OK ATTEMPT %d %s %d %d", attempt_id, attempt->status, remaining,
+          attempt->question_count);
+    send_questions(server, client, attempt);
+}
+
 // Chấm bằng các đáp án đã lưu rồi chuyển bài sang status (SUBMITTED hoặc EXPIRED).
+// Người gọi tự gọi save_data() sau đó.
 static void finalize_attempt(server_t *server, attempt_t *attempt, const char *status)
 {
     attempt->correct = 0;
@@ -315,25 +344,71 @@ static void finalize_attempt(server_t *server, attempt_t *attempt, const char *s
         }
     }
     strcpy(attempt->status, status);
+}
+
+// Hết giờ phòng: chấm các bài còn ACTIVE, chuyển phòng FINISHED, ghi file xong mới công bố.
+// Bài đã nộp sớm giữ nguyên điểm và cũng nhận EVENT RESULT.
+static void finish_room(server_t *server, int room_id)
+{
+    room_t *room = &server->rooms[room_id - 1];
+    for (int i = 0; i < server->attempt_count; i++) {
+        attempt_t *attempt = &server->attempts[i];
+        if (attempt->room_id == room_id && strcmp(attempt->status, "ACTIVE") == 0) {
+            finalize_attempt(server, attempt, "EXPIRED");
+            log_write("INFO", "ATTEMPT_EXPIRED", "user=%d attempt=%d correct=%d total=%d",
+                      attempt->user_id, i + 1, attempt->correct, attempt->question_count);
+        }
+    }
+    strcpy(room->state, "FINISHED");
     save_data(server);
+    log_write("INFO", "ROOM_FINISHED", "room=%d", room_id);
+
+    for (int i = 0; i < server->attempt_count; i++) {
+        const attempt_t *attempt = &server->attempts[i];
+        client_t *client = find_user_client(server, attempt->user_id);
+        if (attempt->room_id == room_id && client != NULL) {
+            char score[32];
+            score_text(server, attempt, score, sizeof(score));
+            reply(client, "EVENT RESULT %d %s %s", i + 1, attempt->status, score);
+        }
+    }
+    client_t *owner = find_user_client(server, room->owner_id);
+    if (owner != NULL) {
+        reply(owner, "EVENT ROOM_FINISHED %d", room_id);
+    }
+    for (int i = 0; i < room->member_count; i++) {
+        client_t *member = find_user_client(server, room->members[i]);
+        if (member != NULL) {
+            reply(member, "EVENT ROOM_FINISHED %d", room_id);
+        }
+    }
 }
 
 void check_deadlines(server_t *server, int64_t now)
 {
     for (int i = 0; i < server->attempt_count; i++) {
         attempt_t *attempt = &server->attempts[i];
-        if (strcmp(attempt->status, "ACTIVE") != 0 || !deadline_passed(attempt->deadline_ms, now)) {
+        // Bài phòng được chấm cùng cả phòng trong finish_room.
+        if (attempt->room_id != 0 || strcmp(attempt->status, "ACTIVE") != 0 ||
+            !deadline_passed(attempt->deadline_ms, now)) {
             continue;
         }
         finalize_attempt(server, attempt, "EXPIRED");
+        save_data(server);
         log_write("INFO", "ATTEMPT_EXPIRED", "user=%d attempt=%d correct=%d total=%d",
                   attempt->user_id, i + 1, attempt->correct, attempt->question_count);
 
         client_t *client = find_user_client(server, attempt->user_id);
         if (client != NULL) {
             char score[32];
-            score_text(attempt, score, sizeof(score));
+            score_text(server, attempt, score, sizeof(score));
             reply(client, "EVENT RESULT %d EXPIRED %s", i + 1, score);
+        }
+    }
+    for (int i = 0; i < server->room_count; i++) {
+        room_t *room = &server->rooms[i];
+        if (strcmp(room->state, "RUNNING") == 0 && deadline_passed(room->deadline_ms, now)) {
+            finish_room(server, i + 1);
         }
     }
 }
@@ -354,16 +429,10 @@ static void handle_practice(server_t *server, client_t *client)
     }
 
     int64_t now = now_ms();
-    attempt_t *attempt = &server->attempts[server->attempt_count];
-    memset(attempt, 0, sizeof(*attempt));
-    attempt->user_id = client->user_id;
-    strcpy(attempt->status, "ACTIVE");
-    attempt->question_count = PRACTICE_QUESTION_COUNT;
-    pick_questions(server, attempt->question_ids, PRACTICE_QUESTION_COUNT);
-    memset(attempt->answers, '-', PRACTICE_QUESTION_COUNT);
-    attempt->correct = -1;
-    attempt->deadline_ms = now + (int64_t)PRACTICE_DURATION_SEC * 1000;
-    int attempt_id = ++server->attempt_count;
+    int ids[PRACTICE_QUESTION_COUNT];
+    pick_questions(server, ids, PRACTICE_QUESTION_COUNT);
+    int attempt_id = add_attempt(server, client->user_id, 0, ids, PRACTICE_QUESTION_COUNT,
+                                 now + (int64_t)PRACTICE_DURATION_SEC * 1000);
     save_data(server);
 
     log_write("INFO", "PRACTICE_STARTED", "conn=%d user=%d attempt=%d questions=%d duration=%d",
@@ -428,6 +497,7 @@ static void handle_submit(server_t *server, client_t *client, char **argv)
         // Tới deadline rồi mới nộp: vẫn chấm bằng đáp án đã lưu nhưng là EXPIRED.
         expired_now = deadline_passed(attempt->deadline_ms, now_ms());
         finalize_attempt(server, attempt, expired_now ? "EXPIRED" : "SUBMITTED");
+        save_data(server);
         log_write("INFO", expired_now ? "ATTEMPT_EXPIRED" : "ATTEMPT_SUBMITTED",
                   "conn=%d user=%d attempt=%d correct=%d total=%d",
                   client->id, client->user_id, attempt_id, attempt->correct,
@@ -435,10 +505,11 @@ static void handle_submit(server_t *server, client_t *client, char **argv)
     }
 
     // Bài đã chốt từ trước: trả lại đúng dòng FINAL cũ, không chấm lại.
+    // Bài phòng trả PENDING; điểm được công bố khi cả phòng hết giờ.
     char score[32];
-    score_text(attempt, score, sizeof(score));
+    score_text(server, attempt, score, sizeof(score));
     reply(client, "200 OK FINAL %d %s %s", attempt_id, attempt->status, score);
-    if (expired_now) {
+    if (expired_now && attempt->room_id == 0) {
         reply(client, "EVENT RESULT %d EXPIRED %s", attempt_id, score);
     }
 }
@@ -458,7 +529,7 @@ static void handle_attempt_list(server_t *server, client_t *client)
             continue;
         }
         char score[32];
-        score_text(a, score, sizeof(score));
+        score_text(server, a, score, sizeof(score));
         if (a->room_id == 0) {
             reply(client, "ATTEMPT %d PRACTICE - %s %s", i + 1, a->status, score);
         } else {
@@ -484,7 +555,7 @@ static void handle_result(server_t *server, client_t *client, char **argv)
     }
     if (strcmp(attempt->status, "ABORTED") == 0) {
         reply(client, "409 CONFLICT ATTEMPT_ABORTED");
-    } else if (strcmp(attempt->status, "ACTIVE") == 0 || attempt->room_id != 0) {
+    } else if (strcmp(attempt->status, "ACTIVE") == 0 || !score_published(server, attempt)) {
         reply(client, "409 CONFLICT RESULT_NOT_AVAILABLE");
     } else {
         reply(client, "200 OK RESULT %d %s %d/%d", attempt_id, attempt->status,
@@ -493,7 +564,7 @@ static void handle_result(server_t *server, client_t *client, char **argv)
 }
 
 // ---------------------------------------------------------------------------
-// Phòng thi: ROOM_CREATE, ROOM_LIST, ROOM_JOIN, ROOM_LEAVE, ROOM_START
+// Phòng thi: ROOM_CREATE, ROOM_LIST, ROOM_JOIN, ROOM_LEAVE, ROOM_START, ROOM_RESULTS
 // ---------------------------------------------------------------------------
 
 // Trả về phòng theo ID, NULL (đã trả lỗi) nếu ID sai hoặc không có phòng.
@@ -530,7 +601,8 @@ static void handle_room_create(server_t *server, client_t *client, char **argv)
 {
     int questions = parse_id(argv[1]);
     int seconds = parse_id(argv[2]);
-    if (questions == 0 || questions > ROOM_QUESTION_MAX || seconds < 30 || seconds > 7200) {
+    if (questions == 0 || questions > ROOM_QUESTION_MAX || seconds < ROOM_MIN_DURATION_SEC ||
+        seconds > ROOM_MAX_DURATION_SEC) {
         bad_request(client);
         return;
     }
@@ -627,6 +699,37 @@ static void handle_room_leave(server_t *server, client_t *client, char **argv)
     notify_room(server, room_id);
 }
 
+// Chốt danh sách và đề: mọi thí sinh (kể cả người offline) có cùng đề và cùng deadline.
+// Ghi file một lần rồi mới trả STARTED và phát đề cho thí sinh đang online.
+static void start_room(server_t *server, client_t *client, int room_id)
+{
+    room_t *room = &server->rooms[room_id - 1];
+    int ids[ROOM_QUESTION_MAX];
+    pick_questions(server, ids, room->question_count);
+    room->deadline_ms = now_ms() + (int64_t)room->duration_sec * 1000;
+    strcpy(room->state, "RUNNING");
+    int first_id = server->attempt_count + 1;
+    for (int i = 0; i < room->member_count; i++) {
+        add_attempt(server, room->members[i], room_id, ids, room->question_count, room->deadline_ms);
+    }
+    save_data(server);
+    reply(client, "200 OK STARTED %d %d", room_id, room->duration_sec);
+    log_write("INFO", "ROOM_STARTED", "user=%d room=%d members=%d questions=%d duration=%d",
+              client->user_id, room_id, room->member_count, room->question_count,
+              room->duration_sec);
+
+    // Thí sinh offline lấy lại bài sau khi đăng nhập bằng ATTEMPT_LIST/ATTEMPT_GET.
+    for (int i = 0; i < room->member_count; i++) {
+        client_t *member = find_user_client(server, room->members[i]);
+        if (member != NULL) {
+            const attempt_t *attempt = &server->attempts[first_id + i - 1];
+            reply(member, "EVENT EXAM_STARTED %d %d ACTIVE %d %d", room_id, first_id + i,
+                  room->duration_sec, attempt->question_count);
+            send_questions(server, member, attempt);
+        }
+    }
+}
+
 static void handle_room_start(server_t *server, client_t *client, char **argv)
 {
     int room_id = parse_id(argv[1]);
@@ -642,9 +745,54 @@ static void handle_room_start(server_t *server, client_t *client, char **argv)
         fail(client, "ROOM_START", "409 CONFLICT ROOM_EMPTY");
     } else if (server->question_count < room->question_count) {
         fail(client, "ROOM_START", "409 CONFLICT QUESTION_BANK_INSUFFICIENT");
+    } else if (server->attempt_count + room->member_count > MAX_ATTEMPTS) {
+        fail(client, "ROOM_START", "503 BUSY LIMIT_EXCEEDED");
     } else {
-        // M4 sẽ tạo bài cho từng thí sinh và phát đề ở bước này.
-        reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
+        start_room(server, client, room_id);
+    }
+}
+
+// Chủ phòng xem bảng điểm sau khi phòng kết thúc, sắp theo username.
+static void handle_room_results(server_t *server, client_t *client, char **argv)
+{
+    int room_id = parse_id(argv[1]);
+    room_t *room = find_room(server, client, "ROOM_RESULTS", room_id);
+    if (room == NULL) {
+        return;
+    }
+    if (room->owner_id != client->user_id) {
+        fail(client, "PERMISSION_DENIED", "403 FORBIDDEN NOT_OWNER");
+        return;
+    }
+    if (strcmp(room->state, "FINISHED") != 0) {
+        fail(client, "ROOM_RESULTS", "409 CONFLICT ROOM_NOT_FINISHED");
+        return;
+    }
+
+    // Gom các bài của phòng, chèn vào đúng chỗ theo username (phòng tối đa 32 bài).
+    int list[ROOM_CAPACITY];
+    int count = 0;
+    for (int i = 0; i < server->attempt_count && count < ROOM_CAPACITY; i++) {
+        if (server->attempts[i].room_id != room_id) {
+            continue;
+        }
+        const char *name = server->users[server->attempts[i].user_id - 1].username;
+        int k = count;
+        while (k > 0 &&
+               strcmp(server->users[server->attempts[list[k - 1]].user_id - 1].username, name) > 0) {
+            list[k] = list[k - 1];
+            k--;
+        }
+        list[k] = i;
+        count++;
+    }
+
+    reply(client, "200 OK RESULTS %d %d", room_id, count);
+    for (int k = 0; k < count; k++) {
+        const attempt_t *a = &server->attempts[list[k]];
+        char score[32];
+        score_text(server, a, score, sizeof(score));
+        reply(client, "R %s %s %s", server->users[a->user_id - 1].username, a->status, score);
     }
 }
 
@@ -722,6 +870,8 @@ void handle_command(server_t *server, client_t *client, char *line)
         handle_room_leave(server, client, argv);
     } else if (strcmp(command, "ROOM_START") == 0) {
         handle_room_start(server, client, argv);
+    } else if (strcmp(command, "ROOM_RESULTS") == 0) {
+        handle_room_results(server, client, argv);
     } else {
         reply(client, "400 BAD_REQUEST UNKNOWN_COMMAND");
     }

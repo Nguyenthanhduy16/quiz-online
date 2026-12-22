@@ -147,6 +147,45 @@ static void test_missing_and_bad_files(const char *dir)
     unlink(path);
 }
 
+// DATA-02, A-11: phòng RUNNING lúc dừng server chuyển FINISHED, mọi bài của phòng
+// (kể cả đã nộp) chuyển ABORTED. Bài của phòng đã FINISHED và bài luyện tập giữ nguyên.
+static void test_running_room_is_aborted(const char *dir)
+{
+    write_file(dir, "users.txt", "");
+    write_file(dir, "rooms.txt", "1 1 RUNNING 1 60 2,3\n2 1 FINISHED 1 30 2\n");
+    write_file(dir, "attempts.txt", "1 2 1 SUBMITTED 1 5 A\n2 3 1 ACTIVE -1 5 -\n"
+                                    "3 2 2 SUBMITTED 1 5 A\n4 2 0 EXPIRED 0 5 B\n");
+    int aborted;
+    memset(&loaded, 0, sizeof(loaded));
+    loaded.data_dir = dir;
+    CHECK(storage_load(&loaded, &aborted) == 0);
+    CHECK(aborted == 2);
+    CHECK(strcmp(loaded.attempts[0].status, "ABORTED") == 0 && loaded.attempts[0].correct == -1);
+    CHECK(strcmp(loaded.attempts[1].status, "ABORTED") == 0);
+    CHECK(strcmp(loaded.attempts[2].status, "SUBMITTED") == 0 && loaded.attempts[2].correct == 1);
+    CHECK(strcmp(loaded.attempts[3].status, "EXPIRED") == 0);
+    CHECK(strcmp(loaded.rooms[0].state, "FINISHED") == 0);
+
+    // Đã ghi lại file: lần đọc sau không còn gì để hủy.
+    memset(&loaded, 0, sizeof(loaded));
+    loaded.data_dir = dir;
+    CHECK(storage_load(&loaded, &aborted) == 0);
+    CHECK(aborted == 0 && strcmp(loaded.rooms[0].state, "FINISHED") == 0);
+
+    // Bài trỏ tới phòng không tồn tại: file hỏng, không khởi động.
+    write_file(dir, "attempts.txt", "1 2 3 SUBMITTED 1 5 A\n");
+    memset(&loaded, 0, sizeof(loaded));
+    loaded.data_dir = dir;
+    CHECK(storage_load(&loaded, &aborted) == -1);
+
+    char path[256];
+    const char *names[] = {"users.txt", "attempts.txt", "rooms.txt"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        unlink(path);
+    }
+}
+
 int main(void)
 {
     char dir[64];
@@ -157,6 +196,7 @@ int main(void)
     }
     test_save_and_load(dir);
     test_missing_and_bad_files(dir);
+    test_running_room_is_aborted(dir);
     rmdir(dir);
     if (failures == 0) {
         printf("test_storage: all checks passed\n");

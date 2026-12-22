@@ -46,10 +46,10 @@ $(BUILD_DIR)/tests/unit/test_questions: $(BUILD_DIR)/tests/unit/test_questions.o
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done
 
-# PRA-03 dùng cùng mã server, chỉ rút ngắn thời lượng trong lệnh PRACTICE.
+# PRA-03 và test thi phòng dùng cùng mã server, chỉ rút ngắn thời lượng luyện tập và hạ mức tối thiểu của phòng.
 $(BUILD_DIR)/tests/commands_short.o: src/server/commands.c
 	@mkdir -p $(@D)
-	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -DPRACTICE_DURATION_SEC=2 -MMD -MP -c $< -o $@
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) -DPRACTICE_DURATION_SEC=2 -DROOM_MIN_DURATION_SEC=1 -MMD -MP -c $< -o $@
 
 $(BIN_DIR)/quiz_server_short: $(filter-out $(BUILD_DIR)/src/server/commands.o,$(SERVER_OBJS)) $(BUILD_DIR)/tests/commands_short.o
 	@mkdir -p $(@D)

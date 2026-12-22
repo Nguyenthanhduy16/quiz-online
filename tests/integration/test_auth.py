@@ -126,7 +126,7 @@ class AuthTests(transport.ServerTestCase):
         self.register(client, "henry")
         client.command("LOGIN henry 12345678")
         self.assertEqual(client.command("ROOM_LIST"), "200 OK ROOMS 0")
-        self.assertEqual(client.command("ROOM_RESULTS 1"), "400 BAD_REQUEST UNKNOWN_COMMAND")
+        self.assertEqual(client.command("ROOM_RESULTS 1"), "404 NOT_FOUND ROOM_NOT_FOUND")
 
     def test_log_records_auth_events_without_passwords(self):
         # LOG-01, LOG-02

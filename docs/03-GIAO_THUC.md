@@ -87,18 +87,21 @@ Quy tắc tham số:
 - Số nguyên (ID, số câu, giây) viết thập phân, không dấu, không có số 0 ở đầu; ngoài miền thì trả `400 BAD_REQUEST INVALID_ARGUMENT`.
 - Thừa hoặc thiếu tham số trả `400 BAD_REQUEST INVALID_ARGUMENT`. Lệnh không tồn tại trả `400 BAD_REQUEST UNKNOWN_COMMAND`.
 
-M3 hỗ trợ ROOM_CREATE, ROOM_LIST, ROOM_JOIN và ROOM_LEAVE. Khách gọi lệnh phòng nhận `401 UNAUTHORIZED AUTH_REQUIRED`. ROOM_START kiểm tra mã phòng, quyền chủ phòng, trạng thái WAITING, số thành viên và ngân hàng câu hỏi. Khi đủ điều kiện, lệnh vẫn trả `400 BAD_REQUEST UNKNOWN_COMMAND` đến khi M4 triển khai phát đề. ROOM_RESULTS cũng thuộc M4.
+Khách gọi lệnh phòng nhận `401 UNAUTHORIZED AUTH_REQUIRED`.
 
 - Tạo phòng với 1–50 câu và 30–7200 giây, ngân hàng phải có đủ số câu. Mỗi phòng tối đa 32 thí sinh; server lưu tối đa 500 phòng. Dùng `503 BUSY LIMIT_EXCEEDED` khi hết chỗ lưu phòng và `409 CONFLICT ROOM_FULL` khi phòng đủ người.
 - Mỗi tài khoản chỉ được tổ chức, tham gia một phòng chưa kết thúc hoặc làm một bài luyện tập. Vi phạm trả `409 CONFLICT ACTIVITY_CONFLICT`, kể cả chủ phòng tự JOIN. JOIN lại cùng phòng WAITING trả JOINED với số thành viên hiện tại, không phát thêm event.
 - Sau JOIN hoặc LEAVE thành công, server gửi phản hồi cho người thao tác trước, rồi gửi ROOM_UPDATED cho chủ phòng và các thành viên hiện có đang online. Người vừa rời chỉ nhận LEFT. LEAVE khi chưa tham gia trả `403 FORBIDDEN NOT_MEMBER`.
+- `ROOM_START` kiểm tra theo thứ tự: phòng tồn tại (`404 NOT_FOUND ROOM_NOT_FOUND`), người gọi là chủ phòng (`403 FORBIDDEN NOT_OWNER`), phòng WAITING (`409 CONFLICT ROOM_NOT_WAITING`), có thí sinh (`409 CONFLICT ROOM_EMPTY`), đủ câu hỏi (`409 CONFLICT QUESTION_BANK_INSUFFICIENT`), còn chỗ lưu bài cho mọi thí sinh (`503 BUSY LIMIT_EXCEEDED`). Thành công: server chọn đề một lần, tạo bài ACTIVE cùng đề và cùng deadline cho mọi thí sinh (kể cả người offline), chuyển phòng sang RUNNING, ghi file, trả `200 OK STARTED` cho chủ phòng rồi gửi `EVENT EXAM_STARTED` cho từng thí sinh đang online theo thứ tự danh sách thành viên.
+- Phòng vẫn RUNNING đến deadline dù mọi thí sinh đã nộp. Đến deadline, server chấm các bài còn ACTIVE thành EXPIRED, chuyển phòng sang FINISHED, ghi file, rồi gửi `EVENT RESULT` cho từng thí sinh đang online và cuối cùng `EVENT ROOM_FINISHED` cho chủ phòng và thí sinh đang online.
+- `ROOM_RESULTS` chỉ dành cho chủ phòng (`403 FORBIDDEN NOT_OWNER` với người khác); phòng chưa FINISHED trả `409 CONFLICT ROOM_NOT_FINISHED`. Thí sinh xem điểm của mình bằng `RESULT`.
 
 Quy tắc riêng của các lệnh bài làm:
 
 - `PRACTICE` tạo bài 10 câu, 300 giây. Đang có hoạt động chưa kết thúc (ở M2: bài luyện tập ACTIVE) trả `409 CONFLICT ACTIVITY_CONFLICT`; ngân hàng có dưới 10 câu trả `409 CONFLICT QUESTION_BANK_INSUFFICIENT`. Server đã lưu đủ 5000 bài thì trả `503 BUSY LIMIT_EXCEEDED`.
 - Với mọi lệnh có `<attempt_id>`: bài không tồn tại trả `404 NOT_FOUND ATTEMPT_NOT_FOUND`, bài của người khác trả `403 FORBIDDEN NOT_OWNER`.
 - `ANSWER` với `question_id` không thuộc bài trả `400 BAD_REQUEST INVALID_ARGUMENT`. Bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
-- `RESULT` với bài còn ACTIVE trả `409 CONFLICT RESULT_NOT_AVAILABLE`, bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
+- `RESULT` với bài còn ACTIVE hoặc bài phòng khi phòng chưa FINISHED trả `409 CONFLICT RESULT_NOT_AVAILABLE`, bài ABORTED trả `409 CONFLICT ATTEMPT_ABORTED`.
 - `ATTEMPT_GET` trả khối bài làm cho mọi trạng thái; bài đã kết thúc có `remaining_sec` bằng 0.
 
 ## 4. Dòng dữ liệu trong khối
@@ -139,7 +142,7 @@ Q 12 B Hàm nào chờ nhiều socket cùng lúc?|recv|poll|bind|listen
 
 1. Kiểm tra bài thuộc người đang đăng nhập, nếu không trả `403 FORBIDDEN NOT_OWNER` hoặc `404 NOT_FOUND ATTEMPT_NOT_FOUND`.
 2. Bài ACTIVE và trước deadline: chấm, chuyển SUBMITTED, ghi file rồi trả `200 OK FINAL <id> SUBMITTED <score>`. Luyện tập có điểm ngay; bài phòng trả `PENDING` cho đến khi phòng FINISHED.
-3. Bài luyện tập ACTIVE nhưng đã tới deadline: chấm bằng đáp án đã lưu, chuyển EXPIRED, trả `200 OK FINAL <id> EXPIRED <score>` rồi gửi `EVENT RESULT`. Nếu vòng timer đã chốt bài, SUBMIT chỉ trả lại FINAL như bước 4.
+3. Bài ACTIVE nhưng đã tới deadline: chấm bằng đáp án đã lưu, chuyển EXPIRED, trả `200 OK FINAL <id> EXPIRED <score>`. Bài luyện tập gửi thêm `EVENT RESULT`; bài phòng trả `PENDING` và nhận `EVENT RESULT` khi vòng timer kết thúc phòng. Nếu vòng timer đã chốt bài, SUBMIT chỉ trả lại FINAL như bước 4.
 4. Bài đã SUBMITTED/EXPIRED: trả lại đúng dòng FINAL cũ, không chấm lại. Client có thể gửi lại SUBMIT khi mất response.
 5. Bài ABORTED: trả `409 CONFLICT ATTEMPT_ABORTED`.
 
@@ -149,7 +152,7 @@ Q 12 B Hàm nào chờ nhiều socket cùng lúc?|recv|poll|bind|listen
 
 | Event | Người nhận và thời điểm |
 | --- | --- |
-| `EVENT ROOM_UPDATED <room_id> <state> <member_count>` | Chủ phòng và thành viên đang online khi JOIN, LEAVE, START, kết thúc |
+| `EVENT ROOM_UPDATED <room_id> <state> <member_count>` | Chủ phòng và thành viên đang online sau JOIN, LEAVE. START và kết thúc phòng không gửi event này (đã có `STARTED`/`EXAM_STARTED` và `ROOM_FINISHED`) |
 | `EVENT EXAM_STARTED <room_id> <attempt_id> <status> <remaining_sec> <N>` + N dòng `Q` | Từng thí sinh đang online, sau khi START tạo xong bài |
 | `EVENT RESULT <attempt_id> <status> <correct>/<total>` | Chủ bài đang online: luyện tập hết giờ, hoặc mọi thí sinh khi phòng kết thúc (kể cả người đã nộp sớm) |
 | `EVENT ROOM_FINISHED <room_id>` | Chủ phòng và thành viên đang online sau khi cả phòng đã chấm xong |

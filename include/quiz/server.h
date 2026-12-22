@@ -53,6 +53,7 @@ typedef struct {
     int duration_sec;
     int member_count;
     int members[ROOM_CAPACITY];
+    int64_t deadline_ms;                        // chỉ có trong RAM, khi RUNNING (đồng hồ monotonic)
 } room_t;
 
 typedef struct {

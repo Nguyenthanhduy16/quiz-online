@@ -252,14 +252,33 @@ int storage_load(server_t *server, int *aborted)
     if (load_users(server) != 0 || load_attempts(server) != 0 || load_rooms(server) != 0) {
         return -1;
     }
+    // Bài phòng phải trỏ tới phòng có thật: commands.c tra rooms[room_id - 1] trực tiếp.
+    for (int i = 0; i < server->attempt_count; i++) {
+        int room_id = server->attempts[i].room_id;
+        if (room_id < 0 || room_id > server->room_count) {
+            return -1;
+        }
+    }
     // Deadline chỉ có trong RAM nên bài đang làm dở không chấm tiếp được.
+    // Phòng đang thi bị gián đoạn: hủy mọi bài của phòng, kể cả bài đã nộp nhưng chưa
+    // công bố, để không công bố kết quả của một kỳ thi không trọn vẹn.
     *aborted = 0;
     for (int i = 0; i < server->attempt_count; i++) {
         attempt_t *a = &server->attempts[i];
-        if (strcmp(a->status, "ACTIVE") == 0) {
+        int room_running = a->room_id > 0 &&
+                           strcmp(server->rooms[a->room_id - 1].state, "RUNNING") == 0;
+        if (strcmp(a->status, "ACTIVE") == 0 || (room_running && strcmp(a->status, "ABORTED") != 0)) {
             strcpy(a->status, "ABORTED");
+            a->correct = -1;
             (*aborted)++;
         }
     }
-    return *aborted > 0 ? storage_save(server) : 0;
+    int rooms_finished = 0;
+    for (int i = 0; i < server->room_count; i++) {
+        if (strcmp(server->rooms[i].state, "RUNNING") == 0) {
+            strcpy(server->rooms[i].state, "FINISHED");
+            rooms_finished++;
+        }
+    }
+    return *aborted > 0 || rooms_finished > 0 ? storage_save(server) : 0;
 }

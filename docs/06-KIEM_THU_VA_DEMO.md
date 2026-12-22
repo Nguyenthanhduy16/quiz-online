@@ -59,6 +59,12 @@ Bản v2 viết lại M0/M1 theo giao thức text theo dòng. Kết quả của 
 - Các ca RUNNING và FINISHED dùng dữ liệu dựng sẵn trong SQLite tạm. M3 kiểm tra quyền START, phòng rỗng, trạng thái và số câu còn hoạt động. Việc phát đề và kiểm thử JOIN cùng lúc START thuộc M4.
 - Trên macOS, 5 bộ unit test và 45 ca tích hợp đạt khi chạy thường và với UBSan. AddressSanitizer dừng khi khởi tạo với lỗi `asan_init_is_running`.
 
+### Kết quả M4
+
+- [4 ca thi phòng](../tests/integration/test_exam.py) chạy bằng `quiz_server_short` (phòng tối thiểu 1 giây). EXAM-02/03 và ACL-02: ba thí sinh, một người offline, cùng đề và thứ tự câu, START lặp và JOIN/LEAVE khi RUNNING bị từ chối, người offline đăng nhập lại lấy đúng bài. SUB-05/06, RES-01..03 và ACL-04: một người nộp sớm, một người chỉ lưu đáp án, một người offline; trước hạn chỉ có PENDING/RESULT_NOT_AVAILABLE/ROOM_NOT_FINISHED; đến hạn mỗi người nhận EVENT RESULT rồi ROOM_FINISHED, bảng điểm sắp theo username, thí sinh không xem được bảng điểm. DATA-02: restart khi đang thi chuyển phòng FINISHED và cả bài đã nộp thành ABORTED. Một ca CLI nhận đề khi đang chờ gõ lệnh.
+- [test_storage](../tests/unit/test_storage.c) thêm ca khôi phục phòng RUNNING và từ chối file có bài trỏ tới phòng không tồn tại.
+- Trên macOS, 5 bộ unit test và 44 ca tích hợp đạt khi chạy thường (3 lần liên tiếp) và với UBSan. AddressSanitizer vẫn dừng khi khởi tạo (`asan_init_is_running`), cần chạy `make test-sanitize` trên Linux.
+
 ## 2. Ma trận tiêu chí chấm điểm
 
 | FR | Tiêu chí | Điểm | Test chính | Bằng chứng nghiệm thu cần có |

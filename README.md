@@ -17,7 +17,7 @@
 
 ## Trạng thái hiện tại
 
-M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `login alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, giữ dữ liệu trong RAM và ghi ra file text (`users.txt`, `attempts.txt`, `rooms.txt`) sau mỗi thay đổi; mật khẩu băm PBKDF2-HMAC-SHA256 có salt. M2 có luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`), server tự chấm khi hết giờ. M3 hỗ trợ tạo, xem, tham gia và rời phòng chờ. Bắt đầu thi và phát đề thuộc M4.
+M1 cung cấp đăng ký, đăng nhập, đăng xuất và quản lý một phiên cho mỗi tài khoản. Client và server trao đổi bằng **giao thức text theo dòng** giống bài giữa kỳ: client gửi `login alice 12345678`, server trả `200 OK LOGGED_IN 1 alice`. Server chạy một luồng duy nhất với `poll()`, giữ dữ liệu trong RAM và ghi ra file text (`users.txt`, `attempts.txt`, `rooms.txt`) sau mỗi thay đổi; mật khẩu băm PBKDF2-HMAC-SHA256 có salt. M2 có luyện tập (`PRACTICE`, `ANSWER`, `SUBMIT`, `ATTEMPT_LIST`, `ATTEMPT_GET`, `RESULT`), server tự chấm khi hết giờ. M3 hỗ trợ tạo, xem, tham gia và rời phòng chờ. M4 có thi phòng: chủ phòng bắt đầu thi, mọi thí sinh nhận cùng đề và cùng hạn giờ, điểm được công bố khi hết giờ (`ROOM_START`, `ROOM_RESULTS`).
 
 Client chỉ chuyển tiếp: gửi nguyên văn những gì người dùng gõ và in nguyên văn những gì server trả. Mọi xử lý lệnh nằm ở server, kể cả nhận lệnh chữ thường và lệnh `help`.
 
@@ -93,7 +93,7 @@ Tham số của server:
 
 Dữ liệu được giữ qua các lần chạy. Xóa thư mục `runtime/` để bắt đầu lại từ đầu. Muốn đổi câu hỏi thì sửa file câu hỏi rồi khởi động lại server; file sai định dạng thì server báo `line <n>: <lý do>` và không chạy. Định dạng các file xem [đặc tả dữ liệu](docs/04-DU_LIEU.md).
 
-## Thử phòng chờ với hai client
+## Thử phòng thi với hai client
 
 Mở hai client và đăng nhập bằng hai tài khoản khác nhau đang rảnh, ví dụ chủ phòng `teacher`.
 
@@ -113,13 +113,31 @@ ROOM 1 teacher WAITING 10 300 0
 room_join 1
 200 OK JOINED 1 1
 EVENT ROOM_UPDATED 1 WAITING 1
-room_leave 1
-200 OK LEFT 1
 ```
 
-Chủ phòng tự nhận `EVENT ROOM_UPDATED` khi thí sinh vào hoặc rời phòng. Gõ lại `room_join 1` khi đã ở trong phòng chỉ trả sĩ số hiện tại. Đóng kết nối vẫn giữ chỗ.
+Chủ phòng tự nhận `EVENT ROOM_UPDATED` khi thí sinh vào hoặc rời phòng (`room_leave 1` để rời khi phòng còn chờ). Gõ lại `room_join 1` khi đã ở trong phòng chỉ trả sĩ số hiện tại. Đóng kết nối vẫn giữ chỗ.
 
-Mỗi phòng có 1–50 câu, 30–7200 giây và tối đa 32 thí sinh. Mỗi tài khoản chỉ có một hoạt động đang diễn ra. Ở M3, phòng đã tạo vẫn ở trạng thái chờ cho đến khi có chức năng bắt đầu thi của M4.
+Chủ phòng bắt đầu thi; thí sinh nhận đề ngay cả khi đang chờ gõ lệnh:
+
+```text
+room_start 1                                   (chủ phòng)
+200 OK STARTED 1 300
+EVENT EXAM_STARTED 1 1 ACTIVE 300 10           (thí sinh, kèm 10 dòng Q)
+answer 1 7 A
+200 OK SAVED 1 7 A
+submit 1
+200 OK FINAL 1 SUBMITTED PENDING
+```
+
+Nộp sớm chỉ nhận `PENDING`. Hết 300 giây, server chấm bài chưa nộp, rồi gửi `EVENT RESULT 1 SUBMITTED 7/10` và `EVENT ROOM_FINISHED 1`. Sau đó thí sinh xem lại bằng `result 1`, chủ phòng xem bảng điểm bằng `room_results 1`:
+
+```text
+room_results 1
+200 OK RESULTS 1 1
+R student SUBMITTED 7/10
+```
+
+Mỗi phòng có 1–50 câu, 30–7200 giây và tối đa 32 thí sinh. Mỗi tài khoản chỉ có một hoạt động đang diễn ra. Thí sinh offline lúc bắt đầu vẫn có bài; đăng nhập lại rồi dùng `attempt_list` và `attempt_get <id>` để làm tiếp. Nếu server khởi động lại khi phòng đang thi, phòng chuyển FINISHED và mọi bài của phòng thành ABORTED.
 
 ## Kiểm thử
 

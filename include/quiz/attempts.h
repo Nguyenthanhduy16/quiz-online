@@ -11,6 +11,12 @@
 #define PRACTICE_DURATION_SEC 300
 #endif
 
+// Thời lượng phòng cho phép. Test tích hợp build bản server hạ mức tối thiểu để không phải chờ 30 giây.
+#ifndef ROOM_MIN_DURATION_SEC
+#define ROOM_MIN_DURATION_SEC 30
+#endif
+#define ROOM_MAX_DURATION_SEC 7200
+
 // Bằng deadline là đã hết giờ.
 int deadline_passed(int64_t deadline_ms, int64_t now_ms);
 

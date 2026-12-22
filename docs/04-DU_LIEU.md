@@ -46,7 +46,7 @@ Salt 16 byte và hash PBKDF2 32 byte ghi dạng hex. Số vòng lặp là hằng
 
 Bài chỉ lưu ID câu hỏi, không chép nội dung. Khi hiển thị và chấm, server tra nội dung và đáp án đúng trong ngân hàng đã nạp. Nếu một ID không còn trong file câu hỏi ở lần chạy sau, dòng `Q` hiện `(deleted)` và câu đó tính sai.
 
-Deadline (`deadline_ms`) chỉ nằm trong RAM vì đồng hồ monotonic không còn ý nghĩa sau khi server khởi động lại.
+Deadline (`deadline_ms` của bài và của phòng) chỉ nằm trong RAM vì đồng hồ monotonic không còn ý nghĩa sau khi server khởi động lại.
 
 ### rooms.txt
 
@@ -77,6 +77,8 @@ Deadline (`deadline_ms`) chỉ nằm trong RAM vì đồng hồ monotonic không
 | ANSWER | Sửa một ký tự trong `answers` | `save_data`, `200 OK SAVED` |
 | SUBMIT / hết giờ | Chấm từ `answers`, đặt `correct` và status | `save_data`, FINAL hoặc EVENT RESULT |
 | ROOM_CREATE/JOIN/LEAVE | Thêm phòng, sửa danh sách thành viên | `save_data`, ACK, EVENT ROOM_UPDATED |
+| ROOM_START | Thêm một bài ACTIVE cho mỗi thí sinh (cùng đề, cùng deadline), phòng RUNNING, đặt deadline phòng | `save_data` một lần, STARTED, EVENT EXAM_STARTED |
+| Hết giờ phòng | Chấm các bài ACTIVE của phòng thành EXPIRED, phòng FINISHED | `save_data` một lần, EVENT RESULT, EVENT ROOM_FINISHED |
 
 Nếu ghi file lỗi (đĩa đầy, mất quyền ghi), server ghi log `WARN STORAGE_ERROR` và **vẫn phục vụ** với dữ liệu trong RAM. Vì mỗi lần lưu viết lại toàn bộ file, lần lưu thành công kế tiếp sẽ ghi bù mọi thay đổi trước đó. Nếu server dừng trước lần lưu thành công đó, các thay đổi kể từ lần lưu cuối bị mất.
 
@@ -122,7 +124,7 @@ File văn bản UTF-8, mặc định `<data>/server.log`, cấu hình bằng `--
 
 - `LEVEL` là INFO khi thành công, WARN khi lỗi.
 - Giá trị chỉ là số, mã lý do hoặc username đã qua kiểm tra `[a-z0-9_]`. Không ghi nguyên dòng lệnh người dùng gửi.
-- Sự kiện: SERVER_STARTED/STOPPED, CONNECT/DISCONNECT, REGISTER/LOGIN/LOGOUT, PERMISSION_DENIED, ROOM_CREATED/JOINED/LEFT, PRACTICE_STARTED, ATTEMPT_SUBMITTED/EXPIRED/ABORTED, BAD_LINE, SLOW_CLIENT, STORAGE_ERROR.
+- Sự kiện: SERVER_STARTED/STOPPED, CONNECT/DISCONNECT, REGISTER/LOGIN/LOGOUT, PERMISSION_DENIED, ROOM_CREATED/JOINED/LEFT, ROOM_STARTED/FINISHED, PRACTICE_STARTED, ATTEMPT_SUBMITTED/EXPIRED/ABORTED, BAD_LINE, SLOW_CLIENT, STORAGE_ERROR.
 - Không mở được log lúc khởi động thì dừng. Ghi log lỗi trong lúc chạy thì báo stderr và tiếp tục phục vụ.
 
 ## 8. Khởi động lại và mất kết nối
@@ -132,6 +134,6 @@ File văn bản UTF-8, mặc định `<data>/server.log`, cấu hình bằng `--
 1. Đọc `users.txt`, `attempts.txt`, `rooms.txt`. File chưa có (lần chạy đầu) coi như rỗng. File sai định dạng thì dừng khởi động.
 2. Mọi bài ACTIVE của lần chạy trước chuyển sang ABORTED vì deadline đã mất; ghi lại file và log `ATTEMPT_ABORTED count=<n> reason=SERVER_RESTART`.
 3. Giữ phòng WAITING và danh sách thành viên. Session cũ không khôi phục; mọi người phải đăng nhập lại.
-4. (M4) Phòng RUNNING của lần chạy trước sẽ chuyển FINISHED, bài trong phòng chuyển ABORTED.
+4. Phòng RUNNING của lần chạy trước chuyển FINISHED và mọi bài của phòng đó chuyển ABORTED, kể cả bài đã SUBMITTED nhưng chưa công bố. Phòng FINISHED từ trước không đổi.
 
 Mất kết nối khi server vẫn chạy không làm mất gì: bài vẫn tính giờ và được chấm khi hết hạn. Không lưu event để gửi lại; client lấy trạng thái hiện tại bằng ATTEMPT_LIST/ATTEMPT_GET/RESULT.
